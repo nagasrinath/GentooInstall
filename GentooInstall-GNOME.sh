@@ -4,6 +4,7 @@ set -euo pipefail
 bail() { echo "ERROR: $*" >&2; exit 1; }
 ask() { local prompt="$1"; read -r -p "$prompt" REPLY && echo "$REPLY"; }
 confirm() { read -r -p "$1 [y/N]: " ans; [[ "${ans,,}" == "y" ]]; }
+confirm_default_yes() { read -r -p "$1 [Y/n]: " ans; [[ "${ans,,}" != "n" && "${ans,,}" != "no" ]]; }
 
 # Minimum tools on the host (we don't include emerge or eselect)
 for c in parted mkfs.ext4 mkfs.btrfs mkswap swapon wget tar curl lsblk blkid sed awk mount umount chroot; do
@@ -56,6 +57,15 @@ GPU=$(ask "Primary GPU (amdgpu/nvidia/intel/modesetting): ")
 GPU=${GPU:-modesetting}
 
 echo
+echo "Gentoo provides signed, precompiled packages (binhost). Using them makes the"
+echo "installation much faster; anything without a matching binary is still compiled."
+if confirm_default_yes "Use precompiled binary packages?"; then
+  USE_BINPKG="yes"
+else
+  USE_BINPKG="no"
+fi
+
+echo
 echo "Summary:"
 echo "  Disk: $DISK"
 echo "  Boot: $BOOT_TYPE"
@@ -63,6 +73,11 @@ echo "  FS root: $FS_TYPE"
 echo "  Root size: ${ROOT_GB}GB, Swap: remaining space"
 echo "  Hostname: $HOSTNAME, User: $USERNAME"
 echo "  GPU: $GPU"
+if [[ "$USE_BINPKG" == "yes" ]]; then
+  echo "  Packages: precompiled from Gentoo binhost (source build as fallback)"
+else
+  echo "  Packages: compiled from source"
+fi
 confirm "Continue with these values?" || bail "Cancelled by user"
 
 # --- Partitioning ---
@@ -189,6 +204,7 @@ echo "$ROOT_UUID" > /mnt/gentoo/root_uuid
 echo "$SWAP_UUID" > /mnt/gentoo/swap_uuid
 [[ "$BOOT_TYPE" == "uefi" ]] && echo "$PEFI" > /mnt/gentoo/efi_dev && echo "$EFI_UUID" > /mnt/gentoo/efi_uuid || true
 echo "$DISK" > /mnt/gentoo/disk_dev
+echo "$USE_BINPKG" > /mnt/gentoo/use_binpkg
 
 # --- Script that will run inside chroot ---
 cat > /mnt/gentoo/root/install_in_chroot.sh <<'CHROOT_EOF'
@@ -340,6 +356,7 @@ EFI_DEV=""
 EFI_UUID=""
 [[ -f /efi_dev ]] && EFI_DEV=$(cat /efi_dev) || true
 [[ -f /efi_uuid ]] && EFI_UUID=$(cat /efi_uuid) || true
+USE_BINPKG=$(cat /use_binpkg 2>/dev/null || echo "no")
 
 # Console and timezone
 echo 'KEYMAP="us"' > /etc/conf.d/keymaps
@@ -363,12 +380,19 @@ if command -v eselect >/dev/null 2>&1; then
   eselect news read --quiet || true
 fi
 
-# Profile - Use desktop profile
+# Profile - desktop for source builds. With binary packages use desktop/gnome:
+# the binhost builds GNOME against that profile, and binaries are only used
+# when their USE flags match.
+if [[ "$USE_BINPKG" == "yes" ]]; then
+  DESKTOP_PROFILE="desktop/gnome"
+else
+  DESKTOP_PROFILE="desktop"
+fi
 if command -v eselect >/dev/null 2>&1; then
-  if eselect profile set default/linux/amd64/23.0/desktop 2>/dev/null; then
-    echo "✓ Profile set to desktop"
+  if eselect profile set "default/linux/amd64/23.0/${DESKTOP_PROFILE}" 2>/dev/null; then
+    echo "✓ Profile set to ${DESKTOP_PROFILE}"
   else
-    echo "WARNING: desktop/gnome profile not available, using desktop"
+    echo "WARNING: ${DESKTOP_PROFILE} profile not available, using desktop"
     eselect profile set default/linux/amd64/23.0/desktop || true
   fi
 fi
@@ -389,13 +413,56 @@ FFLAGS="\${COMMON_FLAGS}"
 MAKEOPTS="-j${NP}"
 CHOST="x86_64-pc-linux-gnu"
 RUSTFLAGS="-C target-cpu=native"
-VIDEO_CARDS="${GPU}"
-USE="X gnome gtk gtk3 pulseaudio udev elogind dbus policykit bluetooth networkmanager opengl vulkan introspection wayland -systemd -kde -plasma -qt5 -qt6 -xfce -sysprof"
 LINGUAS="en"
 ACCEPT_LICENSE="*"
+EOF
+
+if [[ "$USE_BINPKG" == "yes" ]]; then
+  # Portage only installs a binary package when its USE flags match the local
+  # configuration, so USE, VIDEO_CARDS and INPUT_DEVICES stay at the
+  # desktop/gnome profile defaults (the binhost builds against that profile).
+  # The default VIDEO_CARDS already covers amdgpu, radeonsi, intel and nouveau.
+  # -qt6 keeps Qt off the system; the few packages it affects are compiled.
+  cat >> /etc/portage/make.conf <<'EOF'
+USE="-qt6"
+FEATURES="parallel-install getbinpkg binpkg-request-signature"
+EOF
+else
+  cat >> /etc/portage/make.conf <<EOF
+VIDEO_CARDS="${GPU}"
+USE="X gnome gtk gtk3 pulseaudio udev elogind dbus policykit bluetooth networkmanager opengl vulkan introspection wayland -systemd -kde -plasma -qt5 -qt6 -xfce -sysprof"
 FEATURES="parallel-install"
 INPUT_DEVICES="libinput synaptics evdev"
 EOF
+fi
+
+# Binary package host (only when precompiled packages were requested)
+if [[ "$USE_BINPKG" == "yes" ]]; then
+  echo ">> Configuring Gentoo binary package host..."
+  # Use the x86-64-v3 (AVX2) build when the CPU supports it, baseline otherwise
+  BINHOST_ARCH="x86-64"
+  if /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q 'x86-64-v3 (supported'; then
+    BINHOST_ARCH="x86-64-v3"
+  fi
+  mkdir -p /etc/portage/binrepos.conf
+  rm -f /etc/portage/binrepos.conf/gentoobinhost.conf  # name used by older stage3 tarballs
+  cat > /etc/portage/binrepos.conf/gentoo.conf <<EOF
+[gentoo]
+priority = 1
+sync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/${BINHOST_ARCH}
+location = /var/cache/binhost/gentoo
+verify-signature = true
+EOF
+  # Keyring used to verify binary package signatures
+  if getuto; then
+    echo "✓ Binary packages enabled ($BINHOST_ARCH)"
+  else
+    echo "WARNING: getuto failed, cannot verify binary package signatures."
+    echo "         Falling back to compiling everything from source."
+    sed -i 's/ getbinpkg binpkg-request-signature//' /etc/portage/make.conf
+    USE_BINPKG="no"
+  fi
+fi
 
 # Hostname and hosts
 echo "$HOSTNAME" > /etc/hostname
@@ -433,7 +500,12 @@ gnome-base/gdm wayland
 
 # Nautilus (file manager)
 gnome-base/nautilus previewer sendto
+EOF
 
+# Build-time dependency cycles only matter when compiling from source
+# (binary packages carry no build dependencies)
+if [[ "$USE_BINPKG" != "yes" ]]; then
+  cat > /etc/portage/package.use/dep-cycles <<'EOF'
 # Resolve dependency cycles
 media-libs/tiff -webp
 media-libs/libwebp -tiff
@@ -441,13 +513,17 @@ media-libs/libwebp -tiff
 # Break cycle docutils -> pillow -> harfbuzz -> glib -> docutils
 dev-python/pillow -truetype
 EOF
+fi
 
-# Accept keywords for stable packages
+# The binhost only carries stable (amd64) packages, so testing keywords would
+# force GNOME to be compiled from source.
+if [[ "$USE_BINPKG" != "yes" ]]; then
 cat > /etc/portage/package.accept_keywords/gnome-stable <<'EOF'
 # Accept stable GNOME packages
 gnome-base/* ~amd64
 gnome-extra/* ~amd64
 EOF
+fi
 
 # Sync Portage after configuring keywords to ensure they are applied
 echo ">> Syncing Portage after configuring keywords..."
@@ -940,7 +1016,7 @@ if grep -q "^# %wheel" /etc/sudoers 2>/dev/null; then
 fi
 
 # Clean temporary files with passwords
-rm -f /boot_type /hostname /username /root_pass /user_pass /gpu_choice /fs_type /root_dev /swap_dev /efi_dev /disk_dev /root_uuid /swap_uuid /efi_uuid 2>/dev/null || true
+rm -f /boot_type /hostname /username /root_pass /user_pass /gpu_choice /fs_type /root_dev /swap_dev /efi_dev /disk_dev /root_uuid /swap_uuid /efi_uuid /use_binpkg 2>/dev/null || true
 
 # Final system verification (with /boot mounted)
 echo ">> Final system verification..."
@@ -1042,11 +1118,13 @@ echo ""
 echo ">>> Configuration inside chroot completed."
 echo ">>> /etc/fstab generated automatically."
 echo ""
-echo "NOTE: USE flag 'truetype' was temporarily disabled in dev-python/pillow"
-echo "      to break a dependency cycle. You can reactivate it later with:"
-echo "      echo 'dev-python/pillow truetype' >> /etc/portage/package.use/pillow"
-echo "      emerge --ask=n --update --newuse dev-python/pillow"
-echo ""
+if [[ "$USE_BINPKG" != "yes" ]]; then
+  echo "NOTE: USE flag 'truetype' was temporarily disabled in dev-python/pillow"
+  echo "      to break a dependency cycle. You can reactivate it later with:"
+  echo "      echo 'dev-python/pillow truetype' >> /etc/portage/package.use/pillow"
+  echo "      emerge --ask=n --update --newuse dev-python/pillow"
+  echo ""
+fi
 echo "BEFORE REBOOTING, verify:"
 echo "  1. /boot/vmlinuz* exists"
 echo "  2. /boot/initramfs* exists"

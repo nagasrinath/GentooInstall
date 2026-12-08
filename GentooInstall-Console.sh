@@ -4,6 +4,7 @@ set -euo pipefail
 bail() { echo "ERROR: $*" >&2; exit 1; }
 ask() { local prompt="$1"; read -r -p "$prompt" REPLY && echo "$REPLY"; }
 confirm() { read -r -p "$1 [y/N]: " ans; [[ "${ans,,}" == "y" ]]; }
+confirm_default_yes() { read -r -p "$1 [Y/n]: " ans; [[ "${ans,,}" != "n" && "${ans,,}" != "no" ]]; }
 
 # Minimum tools on the host (we don't include emerge or eselect)
 for c in parted mkfs.ext4 mkfs.btrfs mkswap swapon wget tar curl lsblk blkid sed awk mount umount chroot; do
@@ -53,12 +54,26 @@ read -s USER_PASS
 echo
 
 echo
+echo "Gentoo provides signed, precompiled packages (binhost). Using them makes the"
+echo "installation much faster; anything without a matching binary is still compiled."
+if confirm_default_yes "Use precompiled binary packages?"; then
+  USE_BINPKG="yes"
+else
+  USE_BINPKG="no"
+fi
+
+echo
 echo "Summary:"
 echo "  Disk: $DISK"
 echo "  Boot: $BOOT_TYPE"
 echo "  FS root: $FS_TYPE"
 echo "  Root size: ${ROOT_GB}GB, Swap: remaining space"
 echo "  Hostname: $HOSTNAME, User: $USERNAME"
+if [[ "$USE_BINPKG" == "yes" ]]; then
+  echo "  Packages: precompiled from Gentoo binhost (source build as fallback)"
+else
+  echo "  Packages: compiled from source"
+fi
 confirm "Continue with these values?" || bail "Cancelled by user"
 
 # --- Partitioning ---
@@ -184,6 +199,7 @@ echo "$ROOT_UUID" > /mnt/gentoo/root_uuid
 echo "$SWAP_UUID" > /mnt/gentoo/swap_uuid
 [[ "$BOOT_TYPE" == "uefi" ]] && echo "$PEFI" > /mnt/gentoo/efi_dev && echo "$EFI_UUID" > /mnt/gentoo/efi_uuid || true
 echo "$DISK" > /mnt/gentoo/disk_dev
+echo "$USE_BINPKG" > /mnt/gentoo/use_binpkg
 
 # --- Script that will run inside chroot ---
 cat > /mnt/gentoo/root/install_in_chroot.sh <<'CHROOT_EOF'
@@ -334,6 +350,7 @@ EFI_DEV=""
 EFI_UUID=""
 [[ -f /efi_dev ]] && EFI_DEV=$(cat /efi_dev) || true
 [[ -f /efi_uuid ]] && EFI_UUID=$(cat /efi_uuid) || true
+USE_BINPKG=$(cat /use_binpkg 2>/dev/null || echo "no")
 
 # Console and timezone
 echo 'KEYMAP="us"' > /etc/conf.d/keymaps
@@ -382,6 +399,37 @@ USE="-dbus -systemd -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl"
 LINGUAS="en"
 ACCEPT_LICENSE="*"
 EOF
+
+# Binary package host (only when precompiled packages were requested).
+# The USE flags above only disable things the base profile leaves off anyway,
+# so they still match the binhost packages.
+if [[ "$USE_BINPKG" == "yes" ]]; then
+  echo ">> Configuring Gentoo binary package host..."
+  echo 'FEATURES="getbinpkg binpkg-request-signature"' >> /etc/portage/make.conf
+  # Use the x86-64-v3 (AVX2) build when the CPU supports it, baseline otherwise
+  BINHOST_ARCH="x86-64"
+  if /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q 'x86-64-v3 (supported'; then
+    BINHOST_ARCH="x86-64-v3"
+  fi
+  mkdir -p /etc/portage/binrepos.conf
+  rm -f /etc/portage/binrepos.conf/gentoobinhost.conf  # name used by older stage3 tarballs
+  cat > /etc/portage/binrepos.conf/gentoo.conf <<EOF
+[gentoo]
+priority = 1
+sync-uri = https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/${BINHOST_ARCH}
+location = /var/cache/binhost/gentoo
+verify-signature = true
+EOF
+  # Keyring used to verify binary package signatures
+  if getuto; then
+    echo "✓ Binary packages enabled ($BINHOST_ARCH)"
+  else
+    echo "WARNING: getuto failed, cannot verify binary package signatures."
+    echo "         Falling back to compiling everything from source."
+    sed -i '/^FEATURES="getbinpkg binpkg-request-signature"$/d' /etc/portage/make.conf
+    USE_BINPKG="no"
+  fi
+fi
 
 # Hostname and hosts
 echo "$HOSTNAME" > /etc/hostname
@@ -800,7 +848,7 @@ if grep -q "^# %wheel" /etc/sudoers 2>/dev/null; then
 fi
 
 # Clean temporary files with passwords
-rm -f /boot_type /hostname /username /root_pass /user_pass /fs_type /root_dev /swap_dev /efi_dev /disk_dev /root_uuid /swap_uuid /efi_uuid 2>/dev/null || true
+rm -f /boot_type /hostname /username /root_pass /user_pass /fs_type /root_dev /swap_dev /efi_dev /disk_dev /root_uuid /swap_uuid /efi_uuid /use_binpkg 2>/dev/null || true
 
 # Final system verification (with /boot mounted)
 echo ">> Final system verification..."

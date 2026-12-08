@@ -10,11 +10,11 @@ A collection of automated Bash scripts for installing Gentoo Linux with differen
 
 The main intention of this project is to **simplify the Gentoo installation process**, which is traditionally tedious. With these scripts, you can have a fully functional Gentoo system ready with just **a single file to execute**.
 
-> ⏳ **Patience Required**: Be prepared for a long installation process. Gentoo compiles almost everything from source, so the installation can take several hours depending on your hardware. The only precompiled packages used are:
+> ⚡ **Precompiled packages (default)**: The installer asks whether to use Gentoo's official [binary package host](https://wiki.gentoo.org/wiki/Gentoo_Binary_Host_Quickstart). Answering yes (the default) installs signed, prebuilt packages for nearly everything — Qt/KDE, GNOME, Mesa, LLVM, Rust, Python, etc. — which skips nearly all of the compile time. Packages without a matching binary are still compiled locally with `-march=native`. On CPUs with AVX2 the optimized `x86-64-v3` binaries are used automatically.
+>
+> ⏳ **Compiling from source**: Answer no to build everything on your machine, as Gentoo traditionally does. This can take several hours depending on your hardware. In this mode the only precompiled packages used are:
 > - **Kernel**: `gentoo-kernel-bin` (precompiled kernel)
 > - **Firefox**: `www-client/firefox-bin` (binary version)
-> 
-> Everything else will be compiled on your machine, which ensures optimal performance for your specific hardware but requires patience.
 
 > 🧩 **Minimal Desktop Experience**: The desktop environments installed by these scripts are intentionally **rustic and minimal**. They don't include all the applications that typically come bundled with a full desktop installation. This is by design — it gives you a **more modular system** and the **freedom to install only what you actually need**, without bloating your system with components you'll never use.
 >
@@ -47,6 +47,7 @@ The main intention of this project is to **simplify the Gentoo installation proc
 - **ext4 and Btrfs filesystems** - Choose your preferred filesystem
   - Btrfs includes automatic subvolume creation (`@`, `@home`, `@var`, `@tmp`, `@snapshots`)
 - **OpenRC init system** - Lightweight and fast init system
+- **Precompiled packages** - Optional use of Gentoo's signed binary package host (enabled by default), with automatic source-build fallback
 - **Precompiled kernel** - Uses `gentoo-kernel-bin` for faster installation
 - **Automatic GRUB configuration** - Bootloader installed and configured automatically
 - **GPU support** - AMD, NVIDIA*, and Intel graphics drivers
@@ -101,6 +102,7 @@ The script will ask for:
 - **Username**: Non-root user to create
 - **Passwords**: For root and the new user
 - **GPU**: `amdgpu`, `nvidia`*, `intel`, or `modesetting`
+- **Precompiled packages**: `Y` (default) to use Gentoo's binary package host, `n` to compile everything from source
 
 > ⚠️ **Note**: NVIDIA driver support has not been tested yet. Use at your own risk.
 
@@ -186,6 +188,19 @@ To change these settings, edit the script before running or modify the system fi
 ```
 
 ### USE Flags by Environment
+
+With **precompiled packages**, Portage only uses a binary when its USE flags match the local configuration, so the installer keeps the profile defaults instead of the custom flags below:
+
+| Environment | Profile | USE flags in `make.conf` |
+|-------------|---------|--------------------------|
+| KDE | `desktop/plasma` | *(profile defaults)* |
+| XFCE | `desktop` | `-qt6` |
+| GNOME | `desktop/gnome` | `-qt6` |
+| Console | base | `-dbus -systemd -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` |
+
+`VIDEO_CARDS` and `INPUT_DEVICES` are also left at the profile defaults (which cover AMD, Intel and Nouveau), and the `~amd64` (testing) keywords for KDE/GNOME/XFCE are skipped because the binary host only provides stable packages.
+
+When **compiling from source**, the original flags are used:
 
 | Environment | Key USE Flags |
 |-------------|---------------|
