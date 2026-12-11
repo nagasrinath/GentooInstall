@@ -4,30 +4,36 @@
 ![Shell](https://img.shields.io/badge/Shell-Bash-4EAA25?logo=gnu-bash&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-orange)
 
-A collection of automated Bash scripts for installing Gentoo Linux with different desktop environments or as a minimal console-only server.
+A guided Bash installer for Gentoo Linux with KDE Plasma, GNOME, XFCE or a minimal console-only server, on **OpenRC or systemd**.
 
 ## 🎯 Project Goal
 
-The main intention of this project is to **simplify the Gentoo installation process**, which is traditionally tedious. With these scripts, you can have a fully functional Gentoo system ready with just **a single file to execute**.
+The main intention of this project is to **simplify the Gentoo installation process**, which is traditionally tedious. With this installer, you can have a fully functional Gentoo system ready with just **a single file to execute**.
 
-> ⚡ **Precompiled packages (default)**: The installer asks whether to use Gentoo's official [binary package host](https://wiki.gentoo.org/wiki/Gentoo_Binary_Host_Quickstart). Answering yes (the default) installs signed, prebuilt packages for nearly everything — Qt/KDE, GNOME, Mesa, LLVM, Rust, Python, etc. — which skips nearly all of the compile time. Packages without a matching binary are still compiled locally with `-march=native`. On CPUs with AVX2 the optimized `x86-64-v3` binaries are used automatically.
+> ⚡ **Precompiled packages (default)**: The installer can use Gentoo's official [binary package host](https://wiki.gentoo.org/wiki/Gentoo_Binary_Host_Quickstart). With it (the default), signed, prebuilt packages are installed for nearly everything — Qt/KDE, GNOME, Mesa, LLVM, Rust, Python, etc. — which skips nearly all of the compile time. Packages without a matching binary are still compiled locally with `-march=native`. On CPUs with AVX2 the optimized `x86-64-v3` binaries are used automatically.
 >
-> ⏳ **Compiling from source**: Answer no to build everything on your machine, as Gentoo traditionally does. This can take several hours depending on your hardware. In this mode the only precompiled packages used are:
+> ⏳ **Compiling from source**: Turn binary packages off to build everything on your machine, as Gentoo traditionally does. This can take several hours depending on your hardware. In this mode the only precompiled packages used are:
 > - **Kernel**: `gentoo-kernel-bin` (precompiled kernel)
 > - **Firefox**: `www-client/firefox-bin` (binary version)
 
-> 🧩 **Minimal Desktop Experience**: The desktop environments installed by these scripts are intentionally **rustic and minimal**. They don't include all the applications that typically come bundled with a full desktop installation. This is by design — it gives you a **more modular system** and the **freedom to install only what you actually need**, without bloating your system with components you'll never use.
+> 🧩 **Minimal Desktop Experience**: The desktop environments installed by this installer are intentionally **rustic and minimal**. They don't include all the applications that typically come bundled with a full desktop installation. This is by design — it gives you a **more modular system** and the **freedom to install only what you actually need**, without bloating your system with components you'll never use.
 >
-> The scripts include a curated selection of tools that I personally find useful for managing technical aspects of the system (terminal, file manager, text editor, partition manager, system monitors, etc.) — yes, Gentoo can be that modular. Consider this a **starting point to build your own tailored system** — add what you need, remove what you don't.
+> The installer includes a curated selection of tools that I personally find useful for managing technical aspects of the system (terminal, file manager, text editor, partition manager, system monitors, etc.) — yes, Gentoo can be that modular. Consider this a **starting point to build your own tailored system** — add what you need, remove what you don't.
 
-## 🚀 Available Scripts
+## 🚀 Desktops
 
-| Script | Environment | Display Manager | Description |
-|--------|-------------|-----------------|-------------|
-| `GentooInstall-KDE.sh` | KDE Plasma | SDDM | Full-featured KDE Plasma desktop with Wayland support |
-| `GentooInstall-XFCE.sh` | XFCE | LightDM | Lightweight GTK-based desktop environment |
-| `GentooInstall-GNOME.sh` | GNOME | GDM | Modern GNOME desktop with Wayland support |
-| `GentooInstall-Console.sh` | Console Only | - | Minimal server installation without GUI |
+Everything is installed by one script, `gentooinstall.sh`; the desktop and the init system are choices in its menu.
+
+| Desktop | Display Manager | Description |
+|---------|-----------------|-------------|
+| KDE Plasma | SDDM | Full-featured KDE Plasma desktop with Wayland support |
+| XFCE | LightDM | Lightweight GTK-based desktop environment |
+| GNOME | GDM | Modern GNOME desktop with Wayland support |
+| Console Only | - | Minimal server installation without GUI, SSH enabled |
+
+Each can be installed with **OpenRC** or **systemd**.
+
+The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `GentooInstall-GNOME.sh`, `GentooInstall-Console.sh`) still work: they start `gentooinstall.sh` with that desktop preselected, so keep `gentooinstall.sh` next to them.
 
 ## 📸 Screenshots
 
@@ -42,73 +48,129 @@ The main intention of this project is to **simplify the Gentoo installation proc
 
 ## ✨ Features
 
-- **Fully automated installation** - Minimal user interaction required
-- **UEFI and BIOS support** - Works with both boot modes
-- **ext4 and Btrfs filesystems** - Choose your preferred filesystem
-  - Btrfs includes automatic subvolume creation (`@`, `@home`, `@var`, `@tmp`, `@snapshots`)
-- **OpenRC init system** - Lightweight and fast init system
+- **Guided menu** - Every setting is shown, with detected or sensible defaults, and can be changed before anything is written to disk. Problems (missing password, disk too small, invalid host name, ...) are listed and block the installation until fixed.
+- **OpenRC or systemd** - Uses the matching stage3 and profile (for example `desktop/plasma/systemd`) and configures services for the chosen init system
+- **Saved settings and unattended installs** - Save the settings to a file and repeat the installation with `--config FILE --unattended`, with no questions asked
+- **Resume after a failure** - Each step is recorded on the new system; after fixing a problem, `--resume` continues where the installation stopped instead of starting over
+- **Safety checks** - Root, architecture, required tools, network and clock are checked first; the disk must not be in use; you must type the disk name before it is erased
+- **Verified downloads** - The stage3 archive is checked against its SHA512 checksum and Gentoo's release signature; the package repository and binary packages are signature-checked by Portage
+- **Stops on real errors** - A failing required step stops the installation with the reason and how to resume. Optional extras (terminal, editor, plugins, ...) never stop it; the ones that failed are listed at the end.
+- **Full log** - Everything is written to `/var/log/gentooinstall.log` and copied into the new system
+- **Final checks** - Kernel, initramfs, GRUB entry, fstab, init, users, passwords and services are checked before the installation is reported as finished
+- **UEFI and BIOS support** - Detected automatically; on UEFI GRUB is also installed to the fallback path for firmware that forgets boot entries
+- **ext4 and Btrfs filesystems** - Btrfs includes automatic subvolume creation (`@`, `@home`, `@var`, `@tmp`, `@snapshots`) and zstd compression
 - **Precompiled packages** - Optional use of Gentoo's signed binary package host (enabled by default), with automatic source-build fallback
-- **Precompiled kernel** - Uses `gentoo-kernel-bin` for faster installation
-- **Automatic GRUB configuration** - Bootloader installed and configured automatically
-- **GPU support** - AMD, NVIDIA*, and Intel graphics drivers
+- **Precompiled kernel** - Uses `gentoo-kernel-bin`; new kernels are added to the GRUB menu automatically on updates
+- **GPU support** - AMD, NVIDIA*, and Intel graphics drivers, detected automatically
   - *⚠️ NVIDIA support has not been tested yet*
-- **Network configuration** - NetworkManager (desktop) or netifrc (console)
-- **User creation** - Automatic user and password setup
+- **Memory-aware builds** - One build job per 2 GiB of RAM (at most one per CPU thread), so large builds don't run out of memory
+- **Network configuration** - NetworkManager (desktops); dhcpcd (console, OpenRC) or systemd-networkd (console, systemd)
+- **User creation** - User in the `wheel` group with `sudo` (password required)
 
 ## 📋 Requirements
 
-### Live Environment
-Run these scripts from a Gentoo Live USB/CD or any Linux live environment with the following tools:
-- `parted`
-- `mkfs.ext4` / `mkfs.btrfs`
-- `mkswap`
-- `wget`
-- `curl`
-- `tar`
-- `chroot`
+- An **amd64 (x86_64)** computer and an internet connection
+- A Gentoo Live USB/CD (recommended, it has every tool) or any Linux live environment with bash 4.4+ and:
+  `parted`, `wipefs`, `mkfs.ext4` / `mkfs.btrfs`, `mkfs.vfat` (UEFI), `mkswap`, `curl`, `tar`, `xz`, `sha512sum`, `openssl`, `lsblk`, `blkid`, `chroot`
+  (`gpg` is optional and used to check the stage3 signature)
+- A disk of at least 40 GiB plus swap for a desktop, or 20 GiB plus swap for the console install
 
 ## 🛠️ Usage
 
 ### 1. Boot into a Live Environment
-Boot from a Gentoo Live USB or any Linux live environment.
+Boot from a Gentoo Live USB or any Linux live environment and connect to the internet.
 
-### 2. Download the Scripts
+### 2. Download the Installer
 ```bash
 # Clone the repository
 git clone https://github.com/Alexdaz/GentooInstall.git
 cd GentooInstall
 
-# Or download a specific script
-wget https://raw.githubusercontent.com/Alexdaz/GentooInstall/main/GentooInstall-KDE.sh
+# Or download just the installer
+wget https://raw.githubusercontent.com/Alexdaz/GentooInstall/main/gentooinstall.sh
 ```
 
-### 3. Make the Script Executable
+### 3. Run as Root
 ```bash
-chmod +x GentooInstall-KDE.sh
+bash gentooinstall.sh
 ```
 
-### 4. Run as Root
-```bash
-./GentooInstall-KDE.sh
-```
+### 4. Review the Settings
+The menu shows every setting. Type a number to change one, `s` to save the settings to a file, `i` to install, or `q` to quit:
 
-### 5. Follow the Prompts
-The script will ask for:
-- **Boot type**: `uefi` or `bios`
-- **Filesystem**: `ext4` or `btrfs`
-- **Target disk**: e.g., `/dev/sda` or `/dev/nvme0n1`
-- **Root partition size**: Size in GB (remaining space goes to SWAP)
-- **Hostname**: Your system's hostname
-- **Username**: Non-root user to create
-- **Passwords**: For root and the new user
-- **GPU**: `amdgpu`, `nvidia`*, `intel`, or `modesetting`
-- **Precompiled packages**: `Y` (default) to use Gentoo's binary package host, `n` to compile everything from source
+| Setting | Default |
+|---------|---------|
+| Disk | chosen from a list (size and model shown) |
+| Boot mode | detected (`UEFI` or `BIOS`) |
+| File system | `ext4` (or Btrfs with subvolumes) |
+| Swap | RAM size, at most 8 GiB (`0` for no swap); the root partition gets the rest |
+| Desktop | KDE Plasma, GNOME, XFCE or console only |
+| Init system | OpenRC or systemd |
+| Graphics | detected (`amd`, `intel`, `nvidia`* or `other`) |
+| Binary packages | yes |
+| Host name, user name, passwords | asked; passwords are stored only as SHA-512 hashes |
+| Time zone | from the live system, otherwise `UTC` |
+| Keyboard, locale | `us`, `en_US.UTF-8` |
+| Extra packages | none (any packages to add, for example `app-editors/vim`) |
+
+Before the disk is erased, the installer shows the full plan and asks you to type the disk name.
 
 > ⚠️ **Note**: NVIDIA driver support has not been tested yet. Use at your own risk.
 
+### Options
+
+```
+-c, --config FILE   Start from settings saved earlier (menu option "s" or --dry-run)
+    --desktop NAME  Preselect the desktop: kde, gnome, xfce or console
+    --init NAME     Preselect the init system: openrc or systemd
+    --unattended    Install without any questions (erases the disk without asking)
+    --dry-run       Go through the settings, show the plan and save them; change nothing
+    --resume        Continue an installation that stopped, after fixing the cause
+```
+
+### Unattended Installs
+
+Prepare the settings once (`--dry-run` saves them with the password hashes to `/root/gentooinstall.conf`), then install without questions:
+
+```bash
+bash gentooinstall.sh --dry-run
+bash gentooinstall.sh --config /root/gentooinstall.conf --unattended
+```
+
+The settings file is plain `KEY='value'` lines; it is read, never executed:
+
+```bash
+DISK='/dev/nvme0n1'
+BOOT_MODE='uefi'
+FILESYSTEM='btrfs'
+SWAP_GB='8'
+DESKTOP='kde'
+INIT='systemd'
+GPU='amd'
+BINPKG='yes'
+HOSTNAME='gentoo'
+USERNAME='alice'
+TIMEZONE='Europe/Berlin'
+KEYMAP='de'
+LOCALE='de_DE.UTF-8'
+EXTRA_PACKAGES='app-editors/vim'
+ROOT_PASSWORD_HASH='$6$...'   # openssl passwd -6
+USER_PASSWORD_HASH='$6$...'
+```
+
+### When Something Fails
+
+The installation stops at the failing step and shows the reason (the full log is in `/var/log/gentooinstall.log`). Fix the cause — for example a network problem or a package that needs a USE flag change in `/mnt/gentoo/etc/portage` — then run:
+
+```bash
+bash gentooinstall.sh --resume
+```
+
+Finished steps are skipped. This also works after restarting the live system: the installer finds the installation on the disk again (it asks for the disk, or takes it from `--config`).
+
 ## 📦 Included Packages
 
-### KDE Plasma (`GentooInstall-KDE.sh`)
+### KDE Plasma
 - KDE Plasma Desktop
 - Konsole (terminal)
 - Dolphin (file manager)
@@ -118,7 +180,7 @@ The script will ask for:
 - fastfetch
 - htop
 
-### XFCE (`GentooInstall-XFCE.sh`)
+### XFCE
 - XFCE Desktop
 - XFCE Terminal
 - Thunar (file manager)
@@ -129,7 +191,7 @@ The script will ask for:
 - fastfetch
 - htop
 
-### GNOME (`GentooInstall-GNOME.sh`)
+### GNOME
 - GNOME Desktop (gnome-light)
 - GNOME Terminal
 - Nautilus (file manager)
@@ -140,43 +202,29 @@ The script will ask for:
 - fastfetch
 - htop
 
-### Console (`GentooInstall-Console.sh`)
+### Console
 - Minimal base system
 - OpenSSH server (enabled by default)
+- sudo
 - btop (resource monitor)
-- netifrc + dhcpcd (networking)
+- dhcpcd (OpenRC) or systemd-networkd (systemd) for DHCP on every wired interface
 - fastfetch
 - htop
 
-## ⚠️ Hardcoded Settings
-
-The following settings are hardcoded in the scripts and may need to be changed manually according to your preferences:
-
-| Setting | KDE/XFCE/GNOME | Console |
-|---------|----------------|---------|
-| **Timezone** | `America/New_York` | `UTC` |
-| **Keyboard** | `us` (US English) | `us` (US English) |
-| **Locales** | `en_US.UTF-8`, `C.UTF-8` | `C.UTF-8` |
-| **Default LANG** | `en_US.UTF-8` | `C.UTF-8` |
-| **LINGUAS** | `en` | `en` |
-
-To change these settings, edit the script before running or modify the system files after installation:
-- **Timezone**: `ln -sf /usr/share/zoneinfo/YOUR/TIMEZONE /etc/localtime`
-- **Keyboard**: Edit `/etc/conf.d/keymaps` → `KEYMAP="your_keymap"`
-- **Locales**: Edit `/etc/locale.gen`, run `locale-gen`, then `eselect locale set <locale>`
-
-> 📝 **Note**: These settings may become interactive prompts in future versions, but this is not a priority at the moment.
+All desktops also get NetworkManager, sudo and Xorg.
 
 ## ⚙️ Configuration Details
 
-### Filesystem Layout
+### Disk Layout
 
-#### ext4
 ```
-/dev/sdX1 - EFI (1GB, UEFI only)
-/dev/sdX2 - Root (user-defined size)
-/dev/sdX3 - Swap (remaining space)
+UEFI                                     BIOS (MBR)
+/dev/sdX1 - EFI, 1 GiB, mounted on /boot  /dev/sdX1 - Swap (if > 0)
+/dev/sdX2 - Swap (if > 0)                 /dev/sdX2 - Root (rest of the disk)
+/dev/sdX3 - Root (rest of the disk)
 ```
+
+Without swap the root partition takes its number. NVMe and MMC disks use `p1`, `p2`, ... (`/dev/nvme0n1p1`).
 
 #### Btrfs Subvolumes
 ```
@@ -187,76 +235,84 @@ To change these settings, edit the script before running or modify the system fi
 @snapshots  -> /.snapshots
 ```
 
+### Profiles
+
+| Desktop | OpenRC | systemd |
+|---------|--------|---------|
+| KDE | `desktop/plasma` | `desktop/plasma/systemd` |
+| GNOME | `desktop/gnome` (`desktop` when compiling) | `desktop/gnome/systemd` (`desktop/systemd` when compiling) |
+| XFCE | `desktop` | `desktop/systemd` |
+| Console | base (`23.0`) | `23.0/systemd` |
+
 ### USE Flags by Environment
 
 With **precompiled packages**, Portage only uses a binary when its USE flags match the local configuration, so the installer keeps the profile defaults instead of the custom flags below:
 
-| Environment | Profile | USE flags in `make.conf` |
-|-------------|---------|--------------------------|
-| KDE | `desktop/plasma` | *(profile defaults)* |
-| XFCE | `desktop` | `-qt6` |
-| GNOME | `desktop/gnome` | `-qt6` |
-| Console | base | `-dbus -systemd -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` |
+| Environment | USE flags in `make.conf` |
+|-------------|--------------------------|
+| KDE | *(profile defaults)* |
+| XFCE | `-qt6` |
+| GNOME | `-qt6` |
+| Console | `-dbus -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` (plus `-systemd` on OpenRC) |
 
 `VIDEO_CARDS` and `INPUT_DEVICES` are also left at the profile defaults (which cover AMD, Intel and Nouveau), and the `~amd64` (testing) keywords for KDE/GNOME/XFCE are skipped because the binary host only provides stable packages.
 
-When **compiling from source**, the original flags are used:
+When **compiling from source**, these flags are used, plus `elogind -systemd` (OpenRC) or `systemd -elogind` (systemd):
 
 | Environment | Key USE Flags |
 |-------------|---------------|
-| KDE | `X wayland kde plasma sddm pipewire pulseaudio udev elogind dbus policykit bluetooth networkmanager opengl vulkan -systemd qt6 qt5` |
-| XFCE | `X xfce gtk gtk3 pulseaudio udev elogind dbus policykit bluetooth networkmanager opengl vulkan -systemd -kde -plasma -qt5 -qt6 -sddm` |
-| GNOME | `X gnome gtk gtk3 pulseaudio udev elogind dbus policykit bluetooth networkmanager opengl vulkan introspection wayland -systemd -kde -plasma -qt5 -qt6 -xfce -sysprof` |
-| Console | `-dbus -systemd -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` |
+| KDE | `X wayland kde plasma sddm pipewire pulseaudio udev dbus policykit bluetooth networkmanager opengl vulkan qt6 qt5` |
+| XFCE | `X xfce gtk gtk3 pulseaudio udev dbus policykit bluetooth networkmanager opengl vulkan -kde -plasma -qt5 -qt6 -sddm` |
+| GNOME | `X wayland gnome gtk gtk3 introspection pulseaudio udev dbus policykit bluetooth networkmanager opengl vulkan -kde -plasma -qt5 -qt6 -xfce -sysprof` |
+| Console | `-dbus -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` |
+
+`VIDEO_CARDS` is set from the graphics choice (`amdgpu radeonsi radeon`, `intel` or `nvidia`).
 
 ## 🔧 Post-Installation
 
-After the script completes:
+When the installation finishes, the installer shows anything worth a look (for example optional packages that could not be installed) and offers to unmount the new system. Then remove the installation medium and reboot:
 
-1. **Review the configuration files**:
-   ```bash
-   cat /mnt/gentoo/etc/fstab
-   cat /mnt/gentoo/etc/portage/make.conf
-   ```
+```bash
+reboot
+```
 
-2. **Unmount and reboot**:
-   ```bash
-   umount -l /mnt/gentoo/dev{/shm,/pts,} 2>/dev/null || true
-   umount -R /mnt/gentoo
-   swapoff -a
-   reboot
-   ```
-
-3. **First boot**: The system should boot into your chosen display manager (or console for the server variant).
+**First boot**: The system boots into your chosen display manager (or the console for the server install). The installation log is in `/var/log/gentooinstall.log`, and the settings used (without passwords) in `/var/lib/gentooinstall/install.conf`.
 
 ## ⚠️ Troubleshooting
+
+### Installation Stopped
+- Read the error and the end of `/var/log/gentooinstall.log`
+- Fix the cause, then run `bash gentooinstall.sh --resume`
 
 ### Boot Issues
 - Verify kernel exists: `ls /mnt/gentoo/boot/vmlinuz*`
 - Verify initramfs exists: `ls /mnt/gentoo/boot/initramfs*`
 - Check GRUB config: `cat /mnt/gentoo/boot/grub/grub.cfg`
 - Verify fstab: `cat /mnt/gentoo/etc/fstab`
+- UEFI: make sure the firmware boots the disk in UEFI mode (the boot mode shown in the menu)
 
 ### Display Manager Not Starting
-- Check service status: `rc-update show default | grep display-manager`
-- Verify configuration: `cat /etc/conf.d/display-manager`
-- Check logs: `cat /var/log/Xorg.0.log` or `journalctl` equivalent for OpenRC
+- OpenRC: `rc-update show default | grep display-manager` and `cat /etc/conf.d/display-manager`
+- systemd: `systemctl status display-manager` and `journalctl -b -u sddm` (or `gdm`, `lightdm`)
+- Check `/var/log/Xorg.0.log`
 
-### Network Issues (Console variant)
-- Check interface name: `ip link show`
-- Verify netifrc config: `cat /etc/conf.d/net`
-- Restart network: `rc-service net.<interface> restart`
+### Network Issues (Console)
+- Check the interface name: `ip link show`
+- OpenRC: `rc-service dhcpcd status`
+- systemd: `networkctl status` and `cat /etc/systemd/network/20-wired.network`
 
 ## ⭕ Disclaimer
 
-- **These scripts are not perfect.** They may contain redundancies, especially in the KDE variant where some packages might overlap.
-- **Many configurations reflect personal preferences.** Timezone, keyboard layout, locales, USE flags, and package selection are based on what works for the author — not universal standards.
-- **This is not the definitive way to install Gentoo.** The official [Gentoo Handbook](https://wiki.gentoo.org/wiki/Handbook:AMD64) remains the authoritative guide. These scripts are simply a convenience tool.
-- **Use at your own risk.** Always review the scripts before running them and ensure you have backups of any important data.
+- **This installer is not perfect.** It may contain redundancies, especially for KDE where some packages might overlap.
+- **Many configurations reflect personal preferences.** USE flags and package selection are based on what works for the author — not universal standards.
+- **This is not the definitive way to install Gentoo.** The official [Gentoo Handbook](https://wiki.gentoo.org/wiki/Handbook:AMD64) remains the authoritative guide. This installer is simply a convenience tool.
+- **Use at your own risk.** Always review the installer before running it and ensure you have backups of any important data.
 
 ## 🤝 Contributing
 
 Contributions are welcome! Feel free to:
-- Open issues for bugs
+- Open issues for bugs (the form asks for the log and your settings)
 - Submit pull requests with improvements
 - Share your experience and suggestions
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how the installer is organised, and [tests/README.md](tests/README.md) for the tests. GitHub Actions runs shellcheck and the disk tests on every push, and every night checks that all package sets still resolve and that a full installation boots in QEMU. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
