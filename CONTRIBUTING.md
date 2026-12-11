@@ -26,8 +26,9 @@ The installer is one file on purpose, so it can be downloaded and run on its own
 
 ### Style
 
-- `shellcheck -x -S warning` must pass.
-- Format with `shfmt -i 2 -ci`.
+- `shellcheck -x -P SCRIPTDIR -S warning` must pass.
+- Format with `shfmt -i 2 -ci`, version 3.15.0 (versions disagree on details; `tests/docker.sh lint`
+  and CI use that one).
 - Under `set -e`, write `if cond; then ...; fi` rather than `cond && action`: a false
   condition as the last command of a function or loop makes it fail.
 

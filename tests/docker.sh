@@ -40,7 +40,7 @@ linux() { # linux "EXTRA_PACKAGES" SCRIPT ARGS...
 lint() {
   local -a scripts=(gentooinstall.sh GentooInstall-*.sh tests/*.sh)
   docker run --rm -v "$REPO":/mnt:ro -w /mnt koalaman/shellcheck:stable -x -P SCRIPTDIR -S warning "${scripts[@]}"
-  docker run --rm -v "$REPO":/mnt:ro -w /mnt mvdan/shfmt:latest -i 2 -ci -d "${scripts[@]}"
+  docker run --rm -v "$REPO":/mnt:ro -w /mnt mvdan/shfmt:v3.15.0 -i 2 -ci -d "${scripts[@]}"
   echo "lint: clean"
 }
 

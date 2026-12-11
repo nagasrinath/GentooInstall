@@ -13,12 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install shfmt
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq shfmt
       - name: shellcheck
         run: shellcheck -x -P SCRIPTDIR -S warning gentooinstall.sh GentooInstall-*.sh tests/*.sh
+      # Pinned: shfmt versions disagree on details, so CI and tests/docker.sh use the same one
       - name: shfmt
-        run: shfmt -i 2 -ci -d gentooinstall.sh GentooInstall-*.sh tests/*.sh
+        run: >-
+          docker run --rm -v "$PWD":/mnt:ro -w /mnt mvdan/shfmt:v3.15.0
+          -i 2 -ci -d gentooinstall.sh GentooInstall-*.sh tests/*.sh
 
   tests:
     runs-on: ubuntu-latest

@@ -813,7 +813,7 @@ host_preflight() {
   local tool
   local -a missing=()
   [[ $(uname -s) == Linux ]] || die "Run the installer from a Linux live environment."
-  if ((! OPT_DRY_RUN)); then
+  if ((OPT_DRY_RUN == 0)); then
     [[ $EUID -eq 0 ]] || die "Run the installer as root."
     [[ $(uname -m) == x86_64 ]] || die "This installer only supports amd64 (x86_64) computers."
     [[ -f $SCRIPT_PATH ]] || die "Save the installer to a file and run it from there (it copies itself into the new system)."
@@ -1175,7 +1175,7 @@ finish_install() {
   printf '\n%sGentoo is installed:%s %s on %s, %s.\n' "$C_GREEN" "$C_RESET" \
     "$DE_NAME" "$(menu_value INIT)" "${CFG[DISK]}"
   printf 'Log in as %s. The log of this installation is in /var/log/gentooinstall.log.\n' "${CFG[USERNAME]}"
-  if ((! OPT_UNATTENDED)) && confirm "Unmount $TARGET now?" y; then
+  if ((OPT_UNATTENDED == 0)) && confirm "Unmount $TARGET now?" y; then
     unmount_target
     echo "Done. Remove the installation medium and reboot."
   else
@@ -1895,7 +1895,7 @@ main() {
     resume_install
     return 0
   fi
-  if ((! OPT_DRY_RUN)); then check_network_and_clock; fi
+  if ((OPT_DRY_RUN == 0)); then check_network_and_clock; fi
   notice_unfinished
 
   if ((OPT_UNATTENDED)); then
@@ -1916,7 +1916,7 @@ main() {
     printf 'Install with: %s --config %s\n' "$SCRIPT_CMD" "$path"
     return 0
   fi
-  if ((! OPT_UNATTENDED)); then confirm_erase; fi
+  if ((OPT_UNATTENDED == 0)); then confirm_erase; fi
 
   start_logging
   check_install_tools
