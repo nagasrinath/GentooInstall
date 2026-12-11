@@ -1,0 +1,62 @@
+name: Bug report
+description: The installer failed or the installed system does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The log and your settings usually show what went wrong.
+  - type: dropdown
+    id: desktop
+    attributes:
+      label: Desktop
+      options: [KDE Plasma, GNOME, XFCE, Console only]
+    validations:
+      required: true
+  - type: dropdown
+    id: init
+    attributes:
+      label: Init system
+      options: [OpenRC, systemd]
+    validations:
+      required: true
+  - type: dropdown
+    id: binpkg
+    attributes:
+      label: Binary packages
+      options: ["Yes (default)", "No, compiled from source"]
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Computer or virtual machine
+      placeholder: "e.g. ThinkPad T14 Gen 3 (UEFI), or VirtualBox 7 (BIOS)"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: At which step did it stop, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: End of the log
+      description: The last 100 lines or so of /var/log/gentooinstall.log (`tail -n 100 /var/log/gentooinstall.log`).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings
+      description: |
+        /root/gentooinstall.conf or /mnt/gentoo/var/lib/gentooinstall/install.conf.
+        **Delete the ROOT_PASSWORD_HASH and USER_PASSWORD_HASH lines.**
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Installer version
+      description: Output of `bash gentooinstall.sh --version`

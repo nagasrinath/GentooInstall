@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install shfmt
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shfmt
+      - name: shellcheck
+        run: shellcheck -x -P SCRIPTDIR -S warning gentooinstall.sh GentooInstall-*.sh tests/*.sh
+      - name: shfmt
+        run: shfmt -i 2 -ci -d gentooinstall.sh GentooInstall-*.sh tests/*.sh
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the tools a live system provides
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq parted dosfstools btrfs-progs e2fsprogs xz-utils gnupg dirmngr
+      - name: Menu, settings files and validation
+        run: sudo bash tests/cli.sh
+      - name: Partitioning, mounting, resume and stage3
+        run: sudo bash tests/disk.sh

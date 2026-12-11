@@ -1,0 +1,64 @@
+name: Nightly
+
+# Gentoo changes every day: packages get renamed, binary packages and profiles
+# move on. These jobs catch that before users do.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Packages (${{ matrix.init }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - init: openrc
+            image: gentoo/stage3:latest
+            combos: kde:yes gnome:yes xfce:yes console:yes kde:no gnome:no xfce:no
+          - init: systemd
+            image: gentoo/stage3:systemd
+            combos: kde:yes gnome:yes xfce:yes console:yes kde:no gnome:no xfce:no
+    steps:
+      - uses: actions/checkout@v5
+      - name: Resolve every package set
+        run: >-
+          docker run --rm -v "$PWD":/src:ro ${{ matrix.image }}
+          bash /src/tests/packages.sh ${{ matrix.init }} ${{ matrix.combos }}
+
+  install:
+    name: Install and boot (${{ matrix.init }}, ${{ matrix.boot }}, ${{ matrix.fs }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { init: systemd, boot: uefi, fs: btrfs }
+          - { init: openrc, boot: bios, fs: ext4 }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the tools a live system provides, and QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq parted dosfstools btrfs-progs e2fsprogs xz-utils gnupg dirmngr \
+            qemu-system-x86 ovmf
+      - name: Install Gentoo and boot it
+        run: >-
+          sudo bash tests/install.sh --init ${{ matrix.init }} --boot ${{ matrix.boot }}
+          --fs ${{ matrix.fs }} --boot-test
+      - name: Keep the installation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.init }}-${{ matrix.boot }}-${{ matrix.fs }}
+          path: /var/log/gentooinstall.log
+          if-no-files-found: ignore

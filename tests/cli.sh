@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Command line, menu, settings files and validation. Nothing is installed:
+# every run is a --dry-run or stops at validation. Needs root and a loop device.
+set -u
+# shellcheck source=tests/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+need_root
+
+saved=/root/gentooinstall.conf
+backup=""
+if [[ -e $saved ]]; then
+  backup=$(mktemp)
+  cp -p "$saved" "$backup"
+fi
+finish() {
+  cleanup_loops
+  rm -f "$saved"
+  if [[ -n $backup ]]; then mv "$backup" "$saved"; fi
+}
+trap finish EXIT
+work=$(mktemp -d)
+
+out=$(bash "$INSTALLER" --help)
+check "--help lists --resume" grep -q -- '--resume' <<<"$out"
+check "--version" test "$(bash "$INSTALLER" --version)" = "gentooinstall $(sed -n 's/^readonly VERSION="\(.*\)"/\1/p' "$INSTALLER")"
+out=$(bash "$INSTALLER" --bogus 2>&1)
+check "unknown option is rejected" grep -q 'Unknown option' <<<"$out"
+
+disk=""
+new_loop_disk disk 64G
+index=$(disk_menu_index "$disk")
+mode=$(if [[ -d /sys/firmware/efi ]]; then echo uefi; else echo bios; fi)
+
+# Guided dry run: disk, GNOME, systemd, user, both passwords, time zone, install
+input=(1 "$index" 5 2 6 2 10 alice 11 pw1 pw1 12 pw2 pw2 13 Europe/Berlin i)
+out=$(printf '%s\n' "${input[@]}" | bash "$INSTALLER" --dry-run 2>&1)
+rc=$?
+check "guided dry run succeeds" test $rc -eq 0
+check "plan shows GNOME" grep -q 'Desktop *GNOME' <<<"$out"
+check "plan shows the GNOME systemd profile" grep -q '23.0/desktop/gnome/systemd' <<<"$out"
+if [[ $mode == uefi ]]; then root_part=${disk}p3; else root_part=${disk}p2; fi
+check "plan puts root on $root_part ($mode)" grep -q "$root_part .*root" <<<"$out"
+check "settings saved" test -f "$saved"
+check "settings file is private (600)" test "$(stat -c %a "$saved")" = 600
+check "password stored as a hash only" bash -c "grep -q '^ROOT_PASSWORD_HASH=.\\\$6\\\$' '$saved' && ! grep -q pw1 '$saved'"
+cp "$saved" "$work/guided.conf"
+
+out=$(bash "$INSTALLER" --config "$work/guided.conf" --unattended --dry-run 2>&1)
+check "saved settings replay unattended" test $? -eq 0
+check "replay keeps the time zone" grep -q 'Time zone *Europe/Berlin' <<<"$out"
+
+# Values from the old per-desktop scripts and command line overrides
+write_config "$work/legacy.conf" "DISK=$disk" GPU=amdgpu BINPKG=n DESKTOP=gnome
+out=$(bash "$INSTALLER" --config "$work/legacy.conf" --desktop kde --init openrc --unattended --dry-run 2>&1)
+check "old values are accepted" test $? -eq 0
+check "--desktop overrides the file" grep -q 'Desktop *KDE Plasma' <<<"$out"
+check "source build uses desktop/plasma" grep -q '23.0/desktop/plasma$' <<<"$out"
+check "amdgpu becomes amd" grep -q 'Graphics *amd$' <<<"$out"
+
+# Validation
+write_config "$work/bad.conf" "DISK=$disk" "HOSTNAME=bad host!" USERNAME=root SWAP_GB=9999 \
+  TIMEZONE=Mars/Olympus "EXTRA_PACKAGES=--oneshot app-misc/foo"
+out=$(bash "$INSTALLER" --config "$work/bad.conf" --unattended --dry-run 2>&1)
+check "invalid settings are rejected" test $? -ne 0
+check "host name is checked" grep -q 'Host name may only' <<<"$out"
+check "root as user name is refused" grep -q 'and not root' <<<"$out"
+check "disk size is checked" grep -q 'too small' <<<"$out"
+check "time zone is checked" grep -q "Unknown time zone 'Mars/Olympus'" <<<"$out"
+check "options cannot be injected into emerge" grep -q "'--oneshot' is not a package name" <<<"$out"
+
+write_config "$work/nohash.conf" "DISK=$disk" ROOT_PASSWORD_HASH=
+out=$(bash "$INSTALLER" --config "$work/nohash.conf" --unattended 2>&1)
+check "incomplete settings stop before the disk is touched" grep -q 'Set the root password' <<<"$out"
+check "disk is still blank" test -z "$(blkid -p "$disk" 2>/dev/null)"
+
+printf "UNKNOWN_KEY='x'\n" >"$work/unknown.conf"
+out=$(bash "$INSTALLER" --config "$work/unknown.conf" --dry-run 2>&1 </dev/null)
+check "unknown settings are rejected" grep -q 'unknown setting UNKNOWN_KEY' <<<"$out"
+printf 'DISK=$(touch %s/pwned)\n' "$work" >"$work/inject.conf"
+bash "$INSTALLER" --config "$work/inject.conf" --unattended --dry-run >/dev/null 2>&1
+check "settings files are never executed" test ! -e "$work/pwned"
+
+write_config "$work/glob.conf" "DISK=$disk" "EXTRA_PACKAGES=dev-*"
+touch "$work/dev-a" "$work/dev-b"
+out=$(cd "$work" && bash "$INSTALLER" --config "$work/glob.conf" --unattended --dry-run 2>&1)
+check "package names are not glob-expanded" grep -q 'Extra packages *dev-\*' <<<"$out"
+
+out=$(printf 'q\n' | bash "$INSTALLER" --dry-run 2>&1)
+check "quitting the menu exits cleanly" test $? -eq 0
+
+for wrapper in KDE:kde GNOME:gnome XFCE:xfce Console:console; do
+  out=$(bash "$REPO/GentooInstall-${wrapper%%:*}.sh" --config "$work/guided.conf" --unattended --dry-run 2>&1)
+  check "GentooInstall-${wrapper%%:*}.sh preselects ${wrapper#*:}" \
+    grep -q "Desktop *$(case ${wrapper#*:} in kde) echo KDE ;; gnome) echo GNOME ;; xfce) echo XFCE ;; *) echo Console ;; esac)" <<<"$out"
+done
+
+rm -rf "$work"
+summary
