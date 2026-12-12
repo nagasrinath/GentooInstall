@@ -285,7 +285,7 @@ reboot
 - Fix the cause, then run `bash gentooinstall.sh --resume`
 
 ### Boot Issues
-- Verify kernel exists: `ls /mnt/gentoo/boot/vmlinuz*`
+- Verify kernel exists: `ls /mnt/gentoo/boot/vmlinuz-* /mnt/gentoo/boot/kernel-*` (on systemd the kernel is named `kernel-<version>`)
 - Verify initramfs exists: `ls /mnt/gentoo/boot/initramfs*`
 - Check GRUB config: `cat /mnt/gentoo/boot/grub/grub.cfg`
 - Verify fstab: `cat /mnt/gentoo/etc/fstab`

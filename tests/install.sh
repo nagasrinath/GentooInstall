@@ -59,7 +59,7 @@ check "locale generated" grep -qx 'de_DE.UTF-8 UTF-8' "$T/etc/locale.gen"
 root_uuid=$(blkid -s UUID -o value "$(blkid -L gentoo-root)")
 check "fstab mounts root by UUID" grep -q "^UUID=$root_uuid" "$T/etc/fstab"
 check "GRUB menu boots the root UUID" grep -q "root=UUID=$root_uuid" "$T/boot/grub/grub.cfg"
-check "kernel installed" compgen -G "$T/boot/vmlinuz-*"
+check "kernel installed" bash -c "compgen -G '$T/boot/vmlinuz-*' || compgen -G '$T/boot/kernel-*'"
 check "initramfs installed" compgen -G "$T/boot/initramfs-*"
 check "user created" grep -q '^alice:' "$T/etc/passwd"
 check "user in wheel" bash -c "grep '^wheel:' '$T/etc/group' | grep -q alice"

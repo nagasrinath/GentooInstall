@@ -44,7 +44,8 @@ readonly -a LAYOUT_KEYS=(PART_EFI PART_SWAP PART_ROOT EFI_UUID SWAP_UUID ROOT_UU
 readonly -a MENU_ITEMS=(DISK BOOT_MODE FILESYSTEM SWAP_GB DESKTOP INIT GPU BINPKG
   HOSTNAME USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
 
-readonly -a EMERGE_OPTS=(--ask=n --quiet-build=y --backtrack=300
+# --noreplace: a step repeated by --resume skips packages that are already installed
+readonly -a EMERGE_OPTS=(--ask=n --quiet-build=y --backtrack=300 --noreplace
   --autounmask=y --autounmask-write=y --autounmask-continue=y)
 
 declare -A CFG=() LAYOUT=()
@@ -1554,6 +1555,18 @@ chroot_bootloader() {
   fi
 }
 
+# Prints the newest kernel image in /boot. installkernel names it
+# vmlinuz-<version>, but kernel-<version> when it goes through systemd's
+# kernel-install (USE=systemd, the default on systemd profiles).
+kernel_image() {
+  local file found=""
+  for file in /boot/vmlinuz-* /boot/kernel-*; do
+    if [[ -f $file && (-z $found || $file -nt $found) ]]; then found=$file; fi
+  done
+  if [[ -z $found ]]; then return 1; fi
+  echo "$found"
+}
+
 chroot_kernel() {
   local -a pkgs=(sys-kernel/linux-firmware)
   # Installed before the kernel so that dracut puts them in the initramfs
@@ -1562,9 +1575,17 @@ chroot_kernel() {
   emerge_req "${pkgs[@]}"
   if grep -q GenuineIntel /proc/cpuinfo; then emerge_opt sys-firmware/intel-microcode; fi
   emerge_req sys-kernel/gentoo-kernel-bin
-  have_glob '/boot/vmlinuz-*' || die "No kernel in /boot after installing gentoo-kernel-bin."
+  # An interrupted or failed earlier run can leave the package installed but the
+  # kernel not copied to /boot; emerge --config deploys it again.
+  if ! kernel_image >/dev/null || ! have_glob '/boot/initramfs-*'; then
+    info "The kernel is not in /boot yet; deploying it again"
+    if ! emerge --ask=n --config sys-kernel/gentoo-kernel-bin; then
+      warn "emerge --config sys-kernel/gentoo-kernel-bin failed."
+    fi
+  fi
+  kernel_image >/dev/null || die "No kernel in /boot after installing gentoo-kernel-bin."
   have_glob '/boot/initramfs-*' || die "No initramfs in /boot after installing gentoo-kernel-bin."
-  info "Kernel: $(compgen -G '/boot/vmlinuz-*' | tail -n 1)"
+  info "Kernel: $(kernel_image)"
 }
 
 chroot_grub_config() {
@@ -1582,7 +1603,8 @@ chroot_grub_config() {
     grub-mkconfig -o "$cfg"
     grep -q "root=UUID=$uuid" "$cfg" || die "The GRUB menu does not boot the new root file system (root=UUID=$uuid)."
   fi
-  grep -Eq '^[[:space:]]*linux[[:space:]].*vmlinuz' "$cfg" || die "The GRUB menu has no kernel entry."
+  grep -Eq '^[[:space:]]*linux[[:space:]]+[^[:space:]]*/(vmlinuz|kernel)-' "$cfg" ||
+    die "The GRUB menu has no kernel entry."
   info "GRUB menu written to $cfg"
 }
 
@@ -1760,7 +1782,7 @@ chroot_verify() {
   local -a services=()
   section "Checking the installed system"
   VERIFY_FAILED=()
-  verify "Kernel in /boot" have_glob '/boot/vmlinuz-*'
+  verify "Kernel in /boot" kernel_image
   verify "Initramfs in /boot" have_glob '/boot/initramfs-*'
   verify "GRUB menu boots root=UUID=$uuid" grep -q "root=UUID=$uuid" /boot/grub/grub.cfg
   if [[ ${CFG[BOOT_MODE]} == uefi ]]; then
