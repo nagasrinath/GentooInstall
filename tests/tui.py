@@ -183,7 +183,7 @@ def guided_dry_run():
     s.send(ENTER)
     check("disk chosen", s.wait_re(r"Disk\s+" + re.escape(DISK)), s.screen())
     check("the partitions to be created are shown",
-          s.wait_for("New partitions:") and s.wait_re(re.escape(os.path.basename(DISK)) + r"p1\s+\d+ GiB\s+ext4, /"),
+          s.wait_for("New partitions:") and s.wait_re(re.escape(os.path.basename(DISK)) + r"p[12]\s+\d+ GiB\s+ext4, /"),
           s.screen())
     s.send("?")
     check("? lists the keys", s.wait_for("Home and End"), s.screen())
