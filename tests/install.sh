@@ -2,7 +2,8 @@
 # Full unattended console installation onto a loop disk, checked afterwards,
 # and optionally booted in QEMU until its SSH server answers.
 #
-#   tests/install.sh [--boot uefi|bios] [--fs ext4|btrfs] [--init openrc|systemd] [--boot-test]
+#   tests/install.sh [--boot uefi|bios] [--fs ext4|btrfs] [--init openrc|systemd]
+#                    [--swap zram|partition|zram+partition|none] [--boot-test]
 #
 # Needs root, an amd64 machine and about 15 GB of free space in $GI_TEST_DIR
 # (default /var/tmp). The boot test needs qemu-system-x86_64 (and OVMF for
@@ -12,12 +13,13 @@ set -u
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need_root
 
-boot=bios fs=ext4 init=openrc boot_test=0
+boot=bios fs=ext4 init=openrc swap=zram boot_test=0
 while (($#)); do
   case $1 in
     --boot) boot=$2 && shift ;;
     --fs) fs=$2 && shift ;;
     --init) init=$2 && shift ;;
+    --swap) swap=$2 && shift ;;
     --boot-test) boot_test=1 ;;
     *) echo "Unknown option: $1" >&2 && exit 2 ;;
   esac
@@ -35,11 +37,11 @@ disk=""
 new_loop_disk disk 30G
 image=${LOOPS[0]#*:}
 work=$(mktemp -d)
-write_config "$work/test.conf" "DISK=$disk" "BOOT_MODE=$boot" "FILESYSTEM=$fs" "INIT=$init" \
+write_config "$work/test.conf" "DISK=$disk" "BOOT_MODE=$boot" "FILESYSTEM=$fs" "INIT=$init" "SWAP=$swap" \
   TIMEZONE=Europe/Berlin KEYMAP=de LOCALE=de_DE.UTF-8 \
   "EXTRA_PACKAGES=app-editors/nano app-misc/this-package-does-not-exist"
 
-echo "== Installing: console, $init, $boot, $fs on $disk"
+echo "== Installing: console, $init, $boot, $fs, swap $swap on $disk"
 start=$(date +%s)
 bash "$INSTALLER" --config "$work/test.conf" --unattended
 rc=$?
@@ -82,6 +84,18 @@ else
   check "OpenRC: profile" bash -c "readlink '$T/etc/portage/make.profile' | grep -q '23.0$'"
 fi
 if [[ $boot == uefi ]]; then check "UEFI fallback loader" test -f "$T/boot/EFI/BOOT/BOOTX64.EFI"; fi
+case $swap:$init in
+  zram*:systemd) check "zram: zram-generator configured" grep -q '^\[zram0\]' "$T/etc/systemd/zram-generator.conf" ;;
+  zram*:openrc)
+    check "zram: zram-init in the boot runlevel" test -e "$T/etc/runlevels/boot/zram-init"
+    check "zram: zram-init configured" grep -q '^type0=swap' "$T/etc/conf.d/zram-init"
+    ;;
+esac
+if [[ $swap == *partition ]]; then
+  check "swap partition in fstab" grep -Eq '^UUID=[^ ]+[[:space:]]+none[[:space:]]+swap' "$T/etc/fstab"
+else
+  check "no swap partition in fstab" bash -c "! grep -q 'swap' '$T/etc/fstab'"
+fi
 
 out=$(bash "$INSTALLER" --resume --config "$work/test.conf" --unattended 2>&1)
 check "--resume after completion does nothing" grep -q 'already finished' <<<"$out"

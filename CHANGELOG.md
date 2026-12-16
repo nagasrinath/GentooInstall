@@ -8,6 +8,11 @@
   screen that asks for the disk name, a progress screen (steps, "package N of M", elapsed time,
   end of the log), and success and error screens. `--plain` keeps line-by-line questions, which
   are also used on small terminals and without a terminal.
+- Swap on zram, the default as on Fedora and Arch: compressed swap in RAM, as large as the RAM
+  (at most 8 GiB), zstd, with `zram-generator` (systemd) or `zram-init` (OpenRC). The new
+  `SWAP` setting is `zram`, `partition`, `zram+partition` (zram used first) or `none`;
+  `SWAP_GB` is now only the partition size. Settings files without `SWAP` keep their swap
+  partition (or none for size 0), and so do installations resumed from older versions.
 - One installer, `gentooinstall.sh`, for every desktop (KDE Plasma, GNOME, XFCE, console only).
 - systemd as an alternative to OpenRC, with the matching stage3, profiles and services.
 - A menu that shows every setting before anything is written to disk, with detected defaults
@@ -32,8 +37,9 @@
 ### Changed
 - The four `GentooInstall-*.sh` scripts are now wrappers that start `gentooinstall.sh` with
   their desktop preselected.
-- Swap size is chosen (default: RAM size, at most 8 GiB) and the root partition gets the rest of
-  the disk. Before, swap took all space after the root partition.
+- No swap partition by default (swap on zram instead). A swap partition's size is chosen
+  (default: RAM size, at most 8 GiB) and the root partition gets the rest of the disk. Before,
+  swap took all space after the root partition.
 - A failing required step stops the installation with the reason instead of continuing.
   Optional packages never stop it; the ones that failed are listed at the end.
 - Passwords are hashed in the live system; only hashes are stored or passed on.

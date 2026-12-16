@@ -38,8 +38,11 @@ rc=$?
 check "guided dry run succeeds" test $rc -eq 0
 check "plan shows GNOME" grep -q 'Desktop *GNOME' <<<"$out"
 check "plan shows the GNOME systemd profile" grep -q '23.0/desktop/gnome/systemd' <<<"$out"
-if [[ $mode == uefi ]]; then root_part=${disk}p3; else root_part=${disk}p2; fi
+# zram is the default swap, so there is no swap partition before the root partition
+if [[ $mode == uefi ]]; then root_part=${disk}p2; else root_part=${disk}p1; fi
 check "plan puts root on $root_part ($mode)" grep -q "$root_part .*root" <<<"$out"
+check "swap on zram by default" grep -q 'Swap *zram: compressed swap in RAM' <<<"$out"
+check "no swap partition with zram" bash -c "! grep -q 'GiB *swap$' <<<\"\$1\"" _ "$out"
 check "settings saved" test -f "$saved"
 check "settings file is private (600)" test "$(stat -c %a "$saved")" = 600
 check "password stored as a hash only" bash -c "grep -q '^ROOT_PASSWORD_HASH=.\\\$6\\\$' '$saved' && ! grep -q pw1 '$saved'"
@@ -56,6 +59,28 @@ check "old values are accepted" test $? -eq 0
 check "--desktop overrides the file" grep -q 'Desktop *KDE Plasma' <<<"$out"
 check "source build uses desktop/plasma" grep -q '23.0/desktop/plasma$' <<<"$out"
 check "amdgpu becomes amd" grep -q 'Graphics *amd$' <<<"$out"
+
+# Swap choices, and settings files from before there was a choice
+write_config "$work/old.conf" "DISK=$disk" SWAP_GB=3
+out=$(bash "$INSTALLER" --config "$work/old.conf" --unattended --dry-run 2>&1)
+check "old settings with a swap size keep their swap partition" grep -q '3 GiB *swap$' <<<"$out"
+check "saved settings now say partition" grep -qx "SWAP='partition'" "$saved"
+write_config "$work/old0.conf" "DISK=$disk" SWAP_GB=0
+out=$(bash "$INSTALLER" --config "$work/old0.conf" --unattended --dry-run 2>&1)
+check "old settings with swap size 0 mean no swap" grep -q 'Swap *none' <<<"$out"
+write_config "$work/both.conf" "DISK=$disk" SWAP=zram+partition SWAP_GB=4
+out=$(bash "$INSTALLER" --config "$work/both.conf" --unattended --dry-run 2>&1)
+check "zram+partition: plan has the swap partition" grep -q '4 GiB *swap$' <<<"$out"
+check "zram+partition: zram is used first" grep -q 'Swap *zram (in RAM) first, then the 4 GiB swap partition' <<<"$out"
+write_config "$work/zram.conf" "DISK=$disk" SWAP=zram SWAP_GB=9999
+out=$(bash "$INSTALLER" --config "$work/zram.conf" --unattended --dry-run 2>&1)
+check "zram: the partition size is ignored" bash -c "! grep -q 'too small' <<<\"\$1\"" _ "$out"
+write_config "$work/nosize.conf" "DISK=$disk" SWAP=partition SWAP_GB=0
+out=$(bash "$INSTALLER" --config "$work/nosize.conf" --unattended --dry-run 2>&1)
+check "a swap partition needs a size" grep -q 'needs a size of at least 1 GiB' <<<"$out"
+write_config "$work/badswap.conf" "DISK=$disk" SWAP=file
+out=$(bash "$INSTALLER" --config "$work/badswap.conf" --unattended --dry-run 2>&1)
+check "unknown swap types are rejected" grep -q 'Swap must be zram, partition, zram+partition or none' <<<"$out"
 
 # Validation
 write_config "$work/bad.conf" "DISK=$disk" "HOSTNAME=bad host!" USERNAME=root SWAP_GB=9999 \

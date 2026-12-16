@@ -33,15 +33,15 @@ jobs:
           bash /src/tests/packages.sh ${{ matrix.init }} ${{ matrix.combos }}
 
   install:
-    name: Install and boot (${{ matrix.init }}, ${{ matrix.boot }}, ${{ matrix.fs }})
+    name: Install and boot (${{ matrix.init }}, ${{ matrix.boot }}, ${{ matrix.fs }}, ${{ matrix.swap }})
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { init: systemd, boot: uefi, fs: btrfs }
-          - { init: openrc, boot: bios, fs: ext4 }
+          - { init: systemd, boot: uefi, fs: btrfs, swap: zram }
+          - { init: openrc, boot: bios, fs: ext4, swap: zram+partition }
     steps:
       - uses: actions/checkout@v5
       - name: Free disk space
@@ -54,11 +54,11 @@ jobs:
       - name: Install Gentoo and boot it
         run: >-
           sudo bash tests/install.sh --init ${{ matrix.init }} --boot ${{ matrix.boot }}
-          --fs ${{ matrix.fs }} --boot-test
+          --fs ${{ matrix.fs }} --swap ${{ matrix.swap }} --boot-test
       - name: Keep the installation log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: install-log-${{ matrix.init }}-${{ matrix.boot }}-${{ matrix.fs }}
+          name: install-log-${{ matrix.init }}-${{ matrix.boot }}-${{ matrix.fs }}-${{ matrix.swap }}
           path: /var/log/gentooinstall.log
           if-no-files-found: ignore

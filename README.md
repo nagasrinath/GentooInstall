@@ -64,6 +64,7 @@ The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `G
 - **Precompiled kernel** - Uses `gentoo-kernel-bin`; new kernels are added to the GRUB menu automatically on updates
 - **GPU support** - AMD, NVIDIA*, and Intel graphics drivers, detected automatically
   - *⚠️ NVIDIA support has not been tested yet*
+- **Swap on zram** - Compressed swap in RAM by default, as on Fedora and Arch: as large as the RAM (at most 8 GiB), zstd compression, nothing on the disk. Set up with `zram-generator` on systemd and `zram-init` on OpenRC. A swap partition (for hibernation) can be chosen instead or in addition; zram is then used first.
 - **Memory-aware builds** - One build job per 2 GiB of RAM (at most one per CPU thread), so large builds don't run out of memory
 - **Network configuration** - NetworkManager (desktops); dhcpcd (console, OpenRC) or systemd-networkd (console, systemd)
 - **User creation** - User in the `wheel` group with `sudo` (password required)
@@ -74,7 +75,7 @@ The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `G
 - A Gentoo Live USB/CD (recommended, it has every tool) or any Linux live environment with bash 4.4+ and:
   `parted`, `wipefs`, `mkfs.ext4` / `mkfs.btrfs`, `mkfs.vfat` (UEFI), `mkswap`, `curl`, `tar`, `xz`, `sha512sum`, `openssl`, `lsblk`, `blkid`, `chroot`
   (`gpg` is optional and used to check the stage3 signature)
-- A disk of at least 40 GiB plus swap for a desktop, or 20 GiB plus swap for the console install
+- A disk of at least 40 GiB for a desktop, or 20 GiB for the console install (plus the swap partition, if you choose one)
 
 ## 🛠️ Usage
 
@@ -105,7 +106,7 @@ The settings screen shows every setting with its current value; help for the hig
     │   Disk            /dev/nvme0n1 (476.9 GiB) ││ KDE Plasma, GNOME and XFCE     │
     │   Boot mode       UEFI (detected)          ││ come with a small set of       │
     │   File system     Btrfs with subvolumes    ││ applications to build on.      │
-    │   Swap            8 GiB                    ││ Console only is a server with  │
+    │   Swap            zram (compressed RAM)    ││ Console only is a server with  │
     │ ▶ Desktop         KDE Plasma               ││ SSH enabled.                   │
     │   Init system     systemd                  ││                                │
     │   Graphics        amd                      ││ Now: KDE Plasma                │
@@ -143,7 +144,7 @@ On terminals smaller than 80x24, without a terminal, or with `--plain`, the inst
 | Disk | chosen from a list (size and model shown) |
 | Boot mode | detected (`UEFI` or `BIOS`) |
 | File system | `ext4` (or Btrfs with subvolumes) |
-| Swap | RAM size, at most 8 GiB (`0` for no swap); the root partition gets the rest |
+| Swap | zram: compressed swap in RAM, like Fedora and Arch. Or a swap partition (asks for the size; default RAM size, at most 8 GiB), zram plus a swap partition, or none |
 | Desktop | KDE Plasma, GNOME, XFCE or console only |
 | Init system | OpenRC or systemd |
 | Graphics | detected (`amd`, `intel`, `nvidia`* or `other`) |
@@ -286,13 +287,14 @@ All desktops also get NetworkManager, sudo and Xorg.
 ### Disk Layout
 
 ```
-UEFI                                     BIOS (MBR)
-/dev/sdX1 - EFI, 1 GiB, mounted on /boot  /dev/sdX1 - Swap (if > 0)
-/dev/sdX2 - Swap (if > 0)                 /dev/sdX2 - Root (rest of the disk)
+UEFI                                       BIOS (MBR)
+/dev/sdX1 - EFI, 1 GiB, mounted on /boot   /dev/sdX1 - Swap (only with a swap partition)
+/dev/sdX2 - Swap (only with a swap         /dev/sdX2 - Root (rest of the disk)
+            partition)
 /dev/sdX3 - Root (rest of the disk)
 ```
 
-Without swap the root partition takes its number. NVMe and MMC disks use `p1`, `p2`, ... (`/dev/nvme0n1p1`).
+Without a swap partition (the default, swap on zram) the root partition takes its number. NVMe and MMC disks use `p1`, `p2`, ... (`/dev/nvme0n1p1`).
 
 #### Btrfs Subvolumes
 ```

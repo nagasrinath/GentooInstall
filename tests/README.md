@@ -6,7 +6,7 @@
 | `disk.sh` | Partitioning, file systems and mounting for UEFI/ext4 and BIOS/Btrfs, resume detection, the stage3 download and its checksum and signature | root, Linux, network | 2–5 min |
 | `tui.sh` | The full-screen interface in a pseudo-terminal (via `tui.py`): every editor, validation, search, Esc, the plan and the disk-name confirmation, the plain fallbacks, the progress and error screens. Nothing is installed. | root, Linux, python3, tzdata | 1–2 min |
 | `packages.sh` | That every package set still resolves against today's Gentoo repository and binary package host, for each desktop and init system | a Gentoo container | 5–15 min per desktop |
-| `install.sh` | A full unattended console installation, checked afterwards, and with `--boot-test` booted in QEMU until its SSH server answers | root, amd64, ~15 GB | 30–90 min |
+| `install.sh` | A full unattended console installation (choose init, boot mode, file system and swap), checked afterwards, and with `--boot-test` booted in QEMU until its SSH server answers | root, amd64, ~15 GB | 30–90 min |
 
 The tests use loop devices and `/mnt/gentoo`, so run them on a machine or container where
 that is fine — not on a live system you are installing from.
@@ -17,7 +17,7 @@ that is fine — not on a live system you are installing from.
 sudo tests/cli.sh
 sudo tests/disk.sh                 # GI_SKIP_STAGE3=1 skips the 300 MB download
 sudo tests/tui.sh
-sudo tests/install.sh --init systemd --boot uefi --fs btrfs --boot-test
+sudo tests/install.sh --init systemd --boot uefi --fs btrfs --swap zram --boot-test
 docker run --rm -v "$PWD":/src:ro gentoo/stage3:systemd bash /src/tests/packages.sh systemd kde:yes gnome:yes
 ```
 
@@ -39,4 +39,4 @@ fine, but a full installation takes many hours (unpacking `linux-firmware` alone
 
 - **CI** (every push and pull request): shellcheck, shfmt, `cli.sh`, `disk.sh`, `tui.sh`.
 - **Nightly** (and on demand): `packages.sh` for every desktop on OpenRC and systemd, and
-  `install.sh --boot-test` for systemd/UEFI/Btrfs and OpenRC/BIOS/ext4.
+  `install.sh --boot-test` for systemd/UEFI/Btrfs/zram and OpenRC/BIOS/ext4/zram+partition.

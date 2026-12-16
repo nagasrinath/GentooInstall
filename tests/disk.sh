@@ -37,7 +37,7 @@ prepare_disk() {
 
 # --- UEFI, ext4, 2 GiB swap
 reset_settings
-CFG[BOOT_MODE]=uefi CFG[FILESYSTEM]=ext4 CFG[SWAP_GB]=2 CFG[DESKTOP]=kde CFG[INIT]=systemd
+CFG[BOOT_MODE]=uefi CFG[FILESYSTEM]=ext4 CFG[SWAP]=partition CFG[SWAP_GB]=2 CFG[DESKTOP]=kde CFG[INIT]=systemd
 ROOT_PREFIX=$TARGET
 check "UEFI/ext4: tools present" run check_install_tools
 run prepare_disk
@@ -78,16 +78,16 @@ check "resume: /boot mounted again" mountpoint -q "$TARGET/boot"
 check "resume: settings restored" test "${CFG[INIT]}:${CFG[DESKTOP]}" = systemd:kde
 check "resume: password hashes restored" test "${CFG[ROOT_PASSWORD_HASH]}" = "$hash"
 
-# --- BIOS, Btrfs, no swap, over the leftovers of the first layout
+# --- BIOS, Btrfs, swap on zram (no swap partition), over the leftovers of the first layout
 reset_settings
-CFG[BOOT_MODE]=bios CFG[FILESYSTEM]=btrfs CFG[SWAP_GB]=0 CFG[DESKTOP]=console CFG[INIT]=openrc
+CFG[BOOT_MODE]=bios CFG[FILESYSTEM]=btrfs CFG[SWAP]=zram CFG[SWAP_GB]=8 CFG[DESKTOP]=console CFG[INIT]=openrc
 check "own leftovers do not count as 'in use'" bash -c "source '$INSTALLER'; ! disk_in_use $disk"
 run prepare_disk
 load_state "$TARGET"
 check "BIOS/Btrfs: MBR partition table" grep -q 'Partition Table: msdos' <<<"$(parted -s "$disk" print)"
 check "BIOS/Btrfs: single Btrfs partition" test "$(blkid -s TYPE -o value "${disk}p1")" = btrfs
 check "BIOS/Btrfs: boot flag set" grep -q boot <<<"$(parted -s "$disk" print | sed -n '/^ 1/p')"
-check "BIOS/Btrfs: no swap" bash -c "! grep -q '$disk' /proc/swaps"
+check "BIOS/Btrfs: no swap partition with zram" bash -c "! grep -q '$disk' /proc/swaps"
 for mp in / /home /var /tmp /.snapshots; do
   check "BIOS/Btrfs: $mp is a Btrfs subvolume" test "$(findmnt -no FSTYPE "$TARGET${mp%/}")" = btrfs
 done

@@ -179,9 +179,22 @@ def guided_dry_run():
         s.send(DOWN, 0.15)
     s.send(ENTER)
     check("disk chosen", s.wait_re(r"Disk\s+" + re.escape(DISK)), s.screen())
+    check("swap on zram by default", s.wait_re(r"Swap\s+zram \(compressed RAM\)"), s.screen())
 
-    for _ in range(4):
+    for _ in range(3):
         s.send(DOWN, 0.15)
+    s.send(ENTER)  # Swap: zram plus a 4 GiB partition
+    check("swap picker opens", s.wait_for("zram, plus a swap partition"), s.screen())
+    s.send(DOWN, 0.15)
+    s.send(DOWN, 0.15)
+    s.send(ENTER)
+    check("swap partition size is asked", s.wait_for("Size of the swap partition in GiB"), s.screen())
+    s.send(CTRL_U)
+    s.type("4")
+    s.send(ENTER)
+    check("zram + swap partition chosen", s.wait_re(r"Swap\s+zram \+ 4 GiB partition"), s.screen())
+
+    s.send(DOWN)
     s.send(ENTER)  # Desktop
     check("desktop picker opens", s.wait_for("KDE Plasma (SDDM)"), s.screen())
     s.send(DOWN)
@@ -266,6 +279,7 @@ def guided_dry_run():
     check("saved: desktop and init", v.get("DESKTOP") == "gnome" and v.get("INIT") == "systemd", str(v))
     check("saved: host, user, time zone, keyboard",
           (v.get("HOSTNAME"), v.get("USERNAME"), v.get("TIMEZONE"), v.get("KEYMAP")) == ("gitest", "alice", "Europe/Berlin", "us"), str(v))
+    check("saved: swap", (v.get("SWAP"), v.get("SWAP_GB")) == ("zram+partition", "4"), str(v))
     check("saved: password hashes, not passwords",
           v.get("ROOT_PASSWORD_HASH", "").startswith("$6$") and v.get("USER_PASSWORD_HASH", "").startswith("$6$")
           and "pw1" not in open(SAVED).read(), str(v))

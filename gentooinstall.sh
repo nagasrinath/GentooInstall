@@ -37,11 +37,11 @@ readonly BTRFS_OPTS="compress=zstd,noatime"
 readonly -a BTRFS_SUBVOLS=("@:/" "@home:/home" "@var:/var" "@tmp:/tmp" "@snapshots:/.snapshots")
 
 # Settings stored in a configuration file
-readonly -a CONFIG_KEYS=(DISK BOOT_MODE FILESYSTEM SWAP_GB DESKTOP INIT GPU BINPKG
+readonly -a CONFIG_KEYS=(DISK BOOT_MODE FILESYSTEM SWAP SWAP_GB DESKTOP INIT GPU BINPKG
   HOSTNAME USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
 readonly -a SECRET_KEYS=(ROOT_PASSWORD_HASH USER_PASSWORD_HASH)
 readonly -a LAYOUT_KEYS=(PART_EFI PART_SWAP PART_ROOT EFI_UUID SWAP_UUID ROOT_UUID)
-readonly -a MENU_ITEMS=(DISK BOOT_MODE FILESYSTEM SWAP_GB DESKTOP INIT GPU BINPKG
+readonly -a MENU_ITEMS=(DISK BOOT_MODE FILESYSTEM SWAP DESKTOP INIT GPU BINPKG
   HOSTNAME USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
 
 # --noreplace: a step repeated by --resume skips packages that are already installed
@@ -333,6 +333,30 @@ default_swap_gib() {
   if ((ram > 8)); then echo 8; elif ((ram < 2)); then echo 2; else echo "$ram"; fi
 }
 
+# Swap is "zram" (compressed swap in RAM, the default on Fedora and in
+# archinstall), "partition", "zram+partition" (zram is used first) or "none".
+swap_has_zram() { [[ ${CFG[SWAP]} == zram || ${CFG[SWAP]} == zram+partition ]]; }
+swap_has_partition() { [[ ${CFG[SWAP]} == partition || ${CFG[SWAP]} == zram+partition ]]; }
+
+# Size of the swap partition in GiB, 0 when there is none
+swap_partition_gib() {
+  if swap_has_partition && [[ ${CFG[SWAP_GB]} =~ ^[0-9]+$ ]]; then
+    echo "${CFG[SWAP_GB]}"
+  else
+    echo 0
+  fi
+}
+
+swap_text() { # short, for the settings screen
+  case ${CFG[SWAP]} in
+    zram) echo "zram (compressed RAM)" ;;
+    partition) echo "${CFG[SWAP_GB]} GiB partition" ;;
+    zram+partition) echo "zram + ${CFG[SWAP_GB]} GiB partition" ;;
+    none) echo "none" ;;
+    *) echo "${CFG[SWAP]}" ;;
+  esac
+}
+
 # One build job per 2 GiB of RAM, at most one per CPU thread: compiling Qt,
 # LLVM or Firefox with more jobs than that runs out of memory.
 build_jobs() {
@@ -351,6 +375,7 @@ set_defaults() {
     [DISK]=""
     [BOOT_MODE]=$(detect_boot_mode)
     [FILESYSTEM]=ext4
+    [SWAP]=zram
     [SWAP_GB]=$(default_swap_gib)
     [DESKTOP]=kde
     [INIT]=openrc
@@ -384,6 +409,14 @@ normalize_config() {
     none | server | minimal) CFG[DESKTOP]=console ;;
   esac
   if [[ ${CFG[SWAP_GB]} =~ ^[0-9]+$ ]]; then CFG[SWAP_GB]=$((10#${CFG[SWAP_GB]})); fi
+  case ${CFG[SWAP]:-} in
+    # Settings saved before there was a choice only had a partition size
+    "") if [[ ${CFG[SWAP_GB]} =~ ^[0-9]+$ ]] && ((CFG[SWAP_GB] > 0)); then CFG[SWAP]=partition; else CFG[SWAP]=none; fi ;;
+    both | zram,partition | partition+zram) CFG[SWAP]="zram+partition" ;;
+    disk) CFG[SWAP]=partition ;;
+    no | off | 0) CFG[SWAP]=none ;;
+    *) CFG[SWAP]=${CFG[SWAP],,} ;;
+  esac
 }
 
 min_root_gib() {
@@ -512,7 +545,7 @@ field_problem() {
 # Problems that block the installation, one per line.
 config_problems() {
   local -a p=()
-  local disk=${CFG[DISK]} swap=${CFG[SWAP_GB]} key line
+  local disk=${CFG[DISK]} swap key line
 
   if [[ -z $disk ]]; then
     p+=("Choose the disk to install to")
@@ -523,11 +556,19 @@ config_problems() {
   fi
   if ! is_one_of "${CFG[BOOT_MODE]}" uefi bios; then p+=("Boot mode must be uefi or bios"); fi
   if ! is_one_of "${CFG[FILESYSTEM]}" ext4 btrfs; then p+=("File system must be ext4 or btrfs"); fi
+  if ! is_one_of "${CFG[SWAP]}" zram partition zram+partition none; then
+    p+=("Swap must be zram, partition, zram+partition or none")
+  elif swap_has_partition; then
+    while IFS= read -r line; do
+      if [[ -n $line ]]; then p+=("$line"); fi
+    done < <(field_problem SWAP_GB "${CFG[SWAP_GB]}")
+    if [[ ${CFG[SWAP_GB]} == 0 ]]; then p+=("The swap partition needs a size of at least 1 GiB"); fi
+  fi
   if ! is_one_of "${CFG[DESKTOP]}" kde gnome xfce console; then p+=("Desktop must be kde, gnome, xfce or console"); fi
   if ! is_one_of "${CFG[INIT]}" openrc systemd; then p+=("Init system must be openrc or systemd"); fi
   if ! is_one_of "${CFG[GPU]}" amd intel nvidia other; then p+=("Graphics must be amd, intel, nvidia or other"); fi
   if ! is_one_of "${CFG[BINPKG]}" yes no; then p+=("Binary packages must be yes or no"); fi
-  for key in SWAP_GB HOSTNAME USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES; do
+  for key in HOSTNAME USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES; do
     while IFS= read -r line; do
       if [[ -n $line ]]; then p+=("$line"); fi
     done < <(field_problem "$key" "${CFG[$key]}")
@@ -543,6 +584,7 @@ config_problems() {
     p+=("USER_PASSWORD_HASH is not a valid password hash")
   fi
 
+  swap=$(swap_partition_gib)
   if [[ -b $disk && $swap =~ ^[0-9]{1,4}$ ]]; then
     local disk_mib need_mib efi_mib=1 min_root
     min_root=$(min_root_gib)
@@ -550,7 +592,11 @@ config_problems() {
     if [[ ${CFG[BOOT_MODE]} == uefi ]]; then efi_mib=1025; fi
     need_mib=$((efi_mib + swap * 1024 + min_root * 1024))
     if ((disk_mib < need_mib)); then
-      p+=("$disk is too small: $(desktop_label "${CFG[DESKTOP]}") needs a ${min_root} GiB root partition plus ${swap} GiB swap")
+      if ((swap > 0)); then
+        p+=("$disk is too small: $(desktop_label "${CFG[DESKTOP]}") needs a ${min_root} GiB root partition plus ${swap} GiB swap")
+      else
+        p+=("$disk is too small: $(desktop_label "${CFG[DESKTOP]}") needs a ${min_root} GiB root partition")
+      fi
     fi
   fi
   if ((${#p[@]})); then printf '%s\n' "${p[@]}"; fi
@@ -576,7 +622,8 @@ menu_label() {
     DISK) echo "Disk" ;;
     BOOT_MODE) echo "Boot mode" ;;
     FILESYSTEM) echo "File system" ;;
-    SWAP_GB) echo "Swap" ;;
+    SWAP) echo "Swap" ;;
+    SWAP_GB) echo "Swap partition" ;;
     DESKTOP) echo "Desktop" ;;
     INIT) echo "Init system" ;;
     GPU) echo "Graphics" ;;
@@ -610,6 +657,7 @@ menu_value() {
     FILESYSTEM)
       if [[ $v == btrfs ]]; then echo "Btrfs with subvolumes"; else echo "$v"; fi
       ;;
+    SWAP) swap_text ;;
     SWAP_GB)
       if [[ $v == 0 ]]; then echo "none"; else echo "$v GiB (root gets the rest of the disk)"; fi
       ;;
@@ -647,7 +695,20 @@ menu_edit() {
       choose v "File system for the root partition:" "ext4:ext4" \
         "btrfs:Btrfs with subvolumes (@, @home, @var, @tmp, @snapshots) and zstd compression"
       ;;
-    SWAP_GB) ask v "Swap partition size in GiB (0 for no swap)" "$v" ;;
+    SWAP)
+      choose v "Swap:" \
+        "zram:zram: compressed swap in RAM, like Fedora and Arch (as large as the RAM, at most 8 GiB)" \
+        "partition:A swap partition on the disk" \
+        "zram+partition:zram, plus a swap partition (for hibernation, or little RAM)" \
+        "none:No swap"
+      CFG[SWAP]=$v
+      if swap_has_partition; then
+        local size=${CFG[SWAP_GB]}
+        if [[ $size == 0 ]]; then size=$(default_swap_gib); fi
+        ask size "Swap partition size in GiB" "$size"
+        CFG[SWAP_GB]=$size
+      fi
+      ;;
     DESKTOP)
       choose v "Desktop:" "kde:KDE Plasma (SDDM)" "gnome:GNOME (GDM)" "xfce:XFCE (LightDM)" \
         "console:Console only (server, no graphical desktop, SSH enabled)"
@@ -1263,7 +1324,7 @@ help_text() {
     DISK) echo "The disk Gentoo is installed on. Everything on it is erased: it gets a new partition table with an EFI partition (UEFI), swap if you want it, and the root partition on the rest." ;;
     BOOT_MODE) echo "How the computer starts the installed system. Keep the detected mode unless the disk will go into another computer." ;;
     FILESYSTEM) echo "ext4 is simple and proven. Btrfs adds zstd compression and subvolumes (@, @home, @var, @tmp, @snapshots) for snapshots." ;;
-    SWAP_GB) echo "Size of the swap partition in GiB, 0 for none. The root partition gets the rest of the disk." ;;
+    SWAP) echo "zram is compressed swap in RAM, which Fedora and Arch use by default: as large as the RAM (at most 8 GiB), with nothing on the disk. A swap partition also allows hibernation; with both, zram is used first." ;;
     DESKTOP) echo "KDE Plasma, GNOME and XFCE come with a small set of applications to build on. Console only is a server with SSH enabled." ;;
     INIT) echo "OpenRC is Gentoo's traditional init system. systemd is what most other distributions use." ;;
     GPU) echo "Which graphics drivers to set up. The default is what was detected in this computer." ;;
@@ -1286,7 +1347,7 @@ help_text() {
 tui_value() {
   case $1 in
     DISK) if [[ -b ${CFG[DISK]} ]]; then echo "${CFG[DISK]} ($(disk_summary "${CFG[DISK]}"))"; else menu_value DISK; fi ;;
-    SWAP_GB) if [[ ${CFG[SWAP_GB]} == 0 ]]; then echo "none"; else echo "${CFG[SWAP_GB]} GiB"; fi ;;
+    SWAP) swap_text ;;
     BINPKG) if [[ ${CFG[BINPKG]} == yes ]]; then echo "yes, precompiled"; else echo "no, compile everything"; fi ;;
     *) menu_value "$1" ;;
   esac
@@ -1303,7 +1364,13 @@ tui_needs_attention() {
     ROOT_PASSWORD_HASH | USER_PASSWORD_HASH)
       if ! valid_hash "${CFG[$1]}"; then return 0; fi
       ;;
-    SWAP_GB | HOSTNAME | USERNAME | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
+    SWAP)
+      if ! is_one_of "${CFG[SWAP]}" zram partition zram+partition none; then return 0; fi
+      if swap_has_partition && [[ -n $(field_problem SWAP_GB "${CFG[SWAP_GB]}") || ${CFG[SWAP_GB]} == 0 ]]; then
+        return 0
+      fi
+      ;;
+    HOSTNAME | USERNAME | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
       if [[ -n $(field_problem "$1" "${CFG[$1]}") ]]; then return 0; fi
       ;;
   esac
@@ -1441,7 +1508,24 @@ tui_edit() {
       tui_select v "File system" "$(help_text FILESYSTEM)" "ext4:ext4" \
         "btrfs:Btrfs with subvolumes and zstd compression" || return 0
       ;;
-    SWAP_GB) tui_input v "Swap" "$(help_text SWAP_GB)" 0 SWAP_GB || return 0 ;;
+    SWAP)
+      tui_select v "Swap" "$(help_text SWAP)" \
+        "zram:zram: compressed swap in RAM (recommended)" \
+        "partition:Swap partition on the disk" \
+        "zram+partition:zram, plus a swap partition" \
+        "none:No swap" || return 0
+      CFG[SWAP]=$v
+      if swap_has_partition; then
+        local size=${CFG[SWAP_GB]}
+        if [[ $size == 0 ]]; then size=$(default_swap_gib); fi
+        if tui_input size "Swap partition" \
+          "Size of the swap partition in GiB. The root partition gets the rest of the disk." 0 SWAP_GB; then
+          CFG[SWAP_GB]=$size
+        fi
+      fi
+      normalize_config
+      return 0
+      ;;
     DESKTOP)
       tui_select v "Desktop" "$(help_text DESKTOP)" "kde:KDE Plasma (SDDM)" "gnome:GNOME (GDM)" \
         "xfce:XFCE (LightDM)" "console:Console only (server, SSH enabled)" || return 0
@@ -1604,7 +1688,7 @@ tui_menu() {
           return 0
         fi
         ;;
-      DISK | BOOT_MODE | FILESYSTEM | SWAP_GB | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | USERNAME | \
+      DISK | BOOT_MODE | FILESYSTEM | SWAP | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | USERNAME | \
         ROOT_PASSWORD_HASH | USER_PASSWORD_HASH | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
         tui_edit "$key"
         ;;
@@ -1843,6 +1927,10 @@ load_desktop_spec() {
   fi
   DE_OPTIONAL+=(app-misc/fastfetch sys-process/htop)
   if [[ ${CFG[FILESYSTEM]} == btrfs ]]; then DE_OPTIONAL+=(sys-fs/btrfsmaintenance); fi
+  # Swap on zram: zram-generator (as on Fedora and Arch) or the OpenRC service zram-init
+  if swap_has_zram; then
+    if [[ ${CFG[INIT]} == systemd ]]; then DE_REQUIRED+=(sys-apps/zram-generator); else DE_REQUIRED+=(sys-block/zram-init); fi
+  fi
 }
 
 target_profile() {
@@ -1892,7 +1980,8 @@ video_cards() {
 }
 
 show_plan() {
-  local disk=${CFG[DISK]} n=1 swap=${CFG[SWAP_GB]} notes
+  local disk=${CFG[DISK]} n=1 swap notes zram
+  swap=$(swap_partition_gib)
   load_desktop_spec
   section "Installation plan"
   printf '  %-15s %s (%s)\n' "Disk" "$disk" "$(disk_summary "$disk")"
@@ -1910,7 +1999,13 @@ show_plan() {
   else
     printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "rest" "root, ext4"
   fi
-  printf '  %-15s %s\n' "Desktop" "$DE_NAME" "Init system" "$(menu_value INIT)" \
+  case ${CFG[SWAP]} in
+    zram) zram="zram: compressed swap in RAM, as large as the RAM (at most 8 GiB)" ;;
+    partition) zram="the $swap GiB swap partition" ;;
+    zram+partition) zram="zram (in RAM) first, then the $swap GiB swap partition" ;;
+    *) zram="none" ;;
+  esac
+  printf '  %-15s %s\n' "Desktop" "$DE_NAME" "Init system" "$(menu_value INIT)" "Swap" "$zram" \
     "Packages" "$(menu_value BINPKG)" "Profile" "$(target_profile)" \
     "Boot loader" "GRUB (${CFG[BOOT_MODE]^^})" "Kernel" "gentoo-kernel-bin" \
     "Graphics" "${CFG[GPU]}" "Host name" "${CFG[HOSTNAME]}" "User" "${CFG[USERNAME]} (sudo)" \
@@ -2037,7 +2132,7 @@ wait_for_block() {
 }
 
 partition_disk() {
-  local disk=${CFG[DISK]} swap_mib=$((${CFG[SWAP_GB]} * 1024)) start n=1 table name_swap name_root part
+  local disk=${CFG[DISK]} swap_mib=$(($(swap_partition_gib) * 1024)) start n=1 table name_swap name_root part
   info "Wiping the old partition table and file system signatures"
   wipefs --all --force "$disk" >/dev/null
   if [[ ${CFG[BOOT_MODE]} == uefi ]]; then
@@ -2153,8 +2248,10 @@ record_layout() {
 }
 
 load_state() { # load_state PREFIX
+  CFG[SWAP]="" # installations started before the SWAP setting existed
   read_kv "$1$STATE_DIR/install.conf" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"
   read_kv "$1$STATE_DIR/layout.conf" LAYOUT "${LAYOUT_KEYS[@]}"
+  normalize_config
 }
 
 # Each step's heading in the log, which the progress screen follows, and its
@@ -2928,8 +3025,39 @@ EOF
   if ((${#user_units[@]})); then systemctl --global enable "${user_units[@]}"; fi
 }
 
+# Swap on zram, set up like Fedora: as large as the RAM, at most 8 GiB, zstd
+# compression. Its priority is higher than a swap partition's, so it is used first.
+setup_zram() {
+  if ! swap_has_zram; then return 0; fi
+  if [[ ${CFG[INIT]} == systemd ]]; then
+    cat >/etc/systemd/zram-generator.conf <<'ZRAM'
+# Written by gentooinstall: swap on zram, like Fedora. See zram-generator.conf(5).
+[zram0]
+zram-size = min(ram, 8192)
+compression-algorithm = zstd
+ZRAM
+    info "Swap on zram: /etc/systemd/zram-generator.conf"
+  else
+    cat >/etc/conf.d/zram-init <<'ZRAM'
+# Written by gentooinstall: swap on zram, like Fedora - as large as the RAM, at
+# most 8 GiB, zstd compression. The upstream example with every option is in
+# /usr/share/doc/zram-init-*.
+load_on_start=yes
+unload_on_stop=yes
+num_devices=1
+type0=swap
+flag0= # priority 16383, so zram is used before a swap partition
+size0=$(awk '/^MemTotal:/ { mb = int($2 / 1024); print (mb < 8192 ? mb : 8192) }' /proc/meminfo)
+algo0=zstd
+labl0=zram_swap
+ZRAM
+    openrc_enable zram-init boot
+  fi
+}
+
 chroot_services() {
   if [[ ${CFG[INIT]} == systemd ]]; then services_systemd; else services_openrc; fi
+  setup_zram
 }
 
 chroot_users() {
@@ -3022,6 +3150,16 @@ chroot_verify() {
     systemd:*) services=(NetworkManager "$DM") ;;
   esac
   for svc in "${services[@]}"; do verify "$svc starts at boot" service_enabled "$svc"; done
+  if swap_has_zram && [[ ${CFG[INIT]} == systemd ]]; then
+    verify "zram-generator is installed" portageq has_version / sys-apps/zram-generator
+    verify "Swap on zram is configured" grep -q '^\[zram0\]' /etc/systemd/zram-generator.conf
+  elif swap_has_zram; then
+    verify "zram-init starts at boot" test -e /etc/runlevels/boot/zram-init
+    verify "Swap on zram is configured" grep -q '^type0=swap' /etc/conf.d/zram-init
+  fi
+  if swap_has_partition; then
+    verify "/etc/fstab has the swap partition" grep -Eq "^UUID=${LAYOUT[SWAP_UUID]}[[:space:]]+none[[:space:]]+swap" /etc/fstab
+  fi
   if ((${#VERIFY_FAILED[@]})); then
     die "${#VERIFY_FAILED[@]} check(s) failed: $(
       IFS=';'
@@ -3135,7 +3273,10 @@ main() {
   host_preflight
   if ((OPT_PLAIN == 0)) && tui_possible; then UI=tui; fi
   set_defaults
-  if [[ -n $OPT_CONFIG ]]; then read_kv "$OPT_CONFIG" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"; fi
+  if [[ -n $OPT_CONFIG ]]; then
+    CFG[SWAP]="" # worked out from SWAP_GB by normalize_config if the file has no SWAP
+    read_kv "$OPT_CONFIG" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"
+  fi
   if [[ -n $OPT_DESKTOP ]]; then CFG[DESKTOP]=$OPT_DESKTOP; fi
   if [[ -n $OPT_INIT ]]; then CFG[INIT]=$OPT_INIT; fi
   normalize_config
