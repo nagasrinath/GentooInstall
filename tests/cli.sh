@@ -37,7 +37,7 @@ index=$(disk_menu_index "$disk")
 mode=$(if [[ -d /sys/firmware/efi ]]; then echo uefi; else echo bios; fi)
 
 # Guided dry run: disk, GNOME, systemd, user, both passwords, time zone, install
-input=(1 "$index" 5 2 6 2 11 alice 12 pw1 pw1 13 pw2 pw2 14 Europe/Berlin i)
+input=(1 "$index" 5 2 6 2 12 alice 13 pw1 pw1 14 pw2 pw2 15 Europe/Berlin i)
 out=$(printf '%s\n' "${input[@]}" | bash "$INSTALLER" --dry-run 2>&1)
 rc=$?
 check "guided dry run succeeds" test $rc -eq 0
@@ -46,6 +46,7 @@ check "plan shows the GNOME systemd profile" grep -q '23.0/desktop/gnome/systemd
 # zram is the default swap, so there is no swap partition before the root partition
 if [[ $mode == uefi ]]; then root_part=${disk}p2; else root_part=${disk}p1; fi
 check "plan puts root on $root_part ($mode)" grep -q "$root_part .*root" <<<"$out"
+check "plan gives the root partition's size" grep -qE "$root_part +[0-9]+ GiB +root" <<<"$out"
 check "swap on zram by default" grep -q 'Swap *zram: compressed swap in RAM' <<<"$out"
 check "no swap partition with zram" bash -c "! grep -q 'GiB *swap$' <<<\"\$1\"" _ "$out"
 check "settings saved" test -f "$saved"
@@ -106,6 +107,39 @@ check "network: none is allowed, with a note" grep -q 'No network is set up' <<<
 write_config "$work/badnet.conf" "DISK=$disk" NETWORK=wifi
 out=$(bash "$INSTALLER" --config "$work/badnet.conf" --unattended --dry-run 2>&1)
 check "network: unknown values are rejected" grep -q 'Network must be networkmanager, dhcp or none' <<<"$out"
+
+# Apps and Bluetooth
+out=$(bash "$INSTALLER" --config "$work/guided.conf" --unattended --dry-run 2>&1)
+check "apps: Firefox is ticked by default" grep -q 'Apps *Firefox$' <<<"$out"
+write_config "$work/apps.conf" "DISK=$disk" DESKTOP=kde "APPS=ghostty brave-origin opencode" BLUETOOTH=yes
+out=$(bash "$INSTALLER" --config "$work/apps.conf" --unattended --dry-run 2>&1)
+check "apps: the plan lists them" grep -q 'Apps *Ghostty, Brave Origin, opencode$' <<<"$out"
+check "apps: the plan names the added repositories" grep -q '(adds the repositories: Miezhiko guru)' <<<"$out"
+check "bluetooth: shown in the plan" grep -q 'Bluetooth *yes$' <<<"$out"
+write_config "$work/consoleapps.conf" "DISK=$disk" "APPS=ghostty claude-code"
+out=$(bash "$INSTALLER" --config "$work/consoleapps.conf" --unattended --dry-run 2>&1)
+check "apps: desktop apps are refused for console installs" grep -q 'Ghostty needs a desktop' <<<"$out"
+write_config "$work/unknownapp.conf" "DISK=$disk" DESKTOP=kde "APPS=firefox notanapp"
+out=$(bash "$INSTALLER" --config "$work/unknownapp.conf" --unattended --dry-run 2>&1)
+check "apps: unknown apps are rejected" grep -q "Unknown app 'notanapp'" <<<"$out"
+write_config "$work/badbt.conf" "DISK=$disk" BLUETOOTH=maybe
+out=$(bash "$INSTALLER" --config "$work/badbt.conf" --unattended --dry-run 2>&1)
+check "bluetooth: unknown values are rejected" grep -q 'Bluetooth must be yes or no' <<<"$out"
+out=$(bash "$INSTALLER" --config "$work/oldconsole.conf" --unattended --dry-run 2>&1)
+check "old console settings: no apps, no Bluetooth" bash -c 'grep -q "Apps *none$" <<<"$1" && grep -q "Bluetooth *no$" <<<"$1"' _ "$out"
+out=$(bash "$INSTALLER" --config "$work/olddesktop.conf" --unattended --dry-run 2>&1)
+check "old desktop settings: Firefox, as before" grep -q 'Apps *Firefox$' <<<"$out"
+# A short file with just an apps list keeps every other default (zram, NetworkManager)
+printf "APPS='firefox claude-code'\n" >"$work/myapps.conf"
+out=$(printf 'q\n' | bash "$INSTALLER" --config "$work/myapps.conf" --dry-run 2>&1)
+check "apps-only settings file: apps taken" grep -q 'Apps *Firefox, Claude Code' <<<"$out"
+check "apps-only settings file: other defaults kept" \
+  bash -c 'grep -q "Swap *zram" <<<"$1" && grep -q "Network *NetworkManager" <<<"$1"' _ "$out"
+out=$(printf 'q\n' | bash "$INSTALLER" --config "$REPO/examples/my-apps.conf" --dry-run 2>&1)
+check "examples/my-apps.conf loads without problems" \
+  bash -c '! grep -qE "Unknown app|needs a desktop" <<<"$1" && grep -q "Apps *Firefox, Google Chrome, Brave Origin" <<<"$1"' _ "$out"
+out=$(bash "$REPO/GentooInstall-Console.sh" --config "$work/apps.conf" --unattended --dry-run 2>&1)
+check "--desktop console drops desktop apps from a settings file" grep -q 'Apps *opencode$' <<<"$out"
 
 # Validation
 write_config "$work/bad.conf" "DISK=$disk" "HOSTNAME=bad host!" USERNAME=root SWAP_GB=9999 \

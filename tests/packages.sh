@@ -7,6 +7,9 @@
 #   tests/packages.sh systemd kde:yes gnome:yes xfce:yes console:yes gnome:no
 #
 # ":drop" removes the ~amd64 keywords that source builds normally accept.
+# ":apps" also ticks every app in the installer's catalogue, adds the
+# repositories they come from, and checks that each app resolves from the
+# expected repository and that the masked overlays replace nothing else.
 set -u
 INIT=$1
 shift
@@ -47,7 +50,51 @@ resolve() { # resolve LOG ARGS...
   return 1
 }
 
-failed=0
+check_apps() {
+  local entry id atom repo log
+  local -a ids=()
+  for entry in "${APP_CATALOGUE[@]}"; do ids+=("${entry%%|*}"); done
+  CFG[APPS]="${ids[*]}"
+  mkdir -p /etc/portage/package.mask /etc/portage/package.unmask /etc/portage/package.use \
+    /etc/portage/package.accept_keywords
+  write_app_files
+  emerge --ask=n --quiet-build=y --noreplace app-eselect/eselect-repository dev-vcs/git >/tmp/apps-tools.log 2>&1 ||
+    { echo "FAIL eselect-repository and git could not be installed" && tail -20 /tmp/apps-tools.log && status=1 && return; }
+  for repo in guru kde bentoo Miezhiko vitaly-zdanevich-overlay; do
+    eselect repository enable "$repo" >/dev/null 2>&1
+    if ! emaint sync -r "$repo" >"/tmp/sync-$repo.log" 2>&1; then
+      echo "FAIL repository $repo could not be downloaded"
+      tail -5 "/tmp/sync-$repo.log"
+      status=1
+    fi
+  done
+  for id in "${ids[@]}"; do
+    atom=$(app_field "$id" 3) repo=$(app_field "$id" 4) log=/tmp/app-$id.log
+    # --verbose shows each package's repository ("::guru")
+    if ! resolve "$log" --verbose "$atom"; then
+      echo "FAIL app $id ($atom) does not resolve:"
+      grep -v '^\[' "$log" | tail -15
+      status=1
+    elif [[ $repo != gentoo ]] && ! grep -qE "^\[[^]]*\] $atom-[0-9][^ ]*::$repo" "$log"; then
+      echo "FAIL app $id ($atom) does not come from ::$repo:"
+      grep -E "$atom" "$log" | head -3
+      status=1
+    else
+      echo "PASS app $id ($atom${repo:+ from ::$repo}): $(grep -c '^\[binary' "$log") binary, $(grep -c '^\[ebuild' "$log") compiled"
+    fi
+  done
+  # The masked overlays must not replace anything in an update of the whole system
+  resolve /tmp/world-overlays.log --verbose --update --deep --newuse @world
+  if grep -qE '::(kde|bentoo|Miezhiko|vitaly-zdanevich-overlay)( |$)' /tmp/world-overlays.log; then
+    echo "FAIL the masked overlays replace packages:"
+    grep -E '::(kde|bentoo|Miezhiko|vitaly-zdanevich-overlay)( |$)' /tmp/world-overlays.log | head
+    status=1
+  else
+    echo "PASS the masked overlays replace no other packages"
+  fi
+}
+
+status=0
 for combo in "$@"; do
   IFS=: read -r de binpkg keywords <<<"$combo"
   rm -rf /etc/portage
@@ -59,7 +106,7 @@ for combo in "$@"; do
   echo "== $INIT / $de / binary packages: $binpkg${keywords:+ / keywords: $keywords}"
   if ! eselect profile set "$profile"; then
     echo "FAIL profile $profile does not exist"
-    failed=1
+    status=1
     continue
   fi
   write_make_conf >/dev/null
@@ -94,9 +141,16 @@ for combo in "$@"; do
     else
       echo "FAIL ${result%%:*} does not resolve:"
       grep -v '^\[' "/tmp/${result%%:*}.log" | tail -30
-      failed=1
+      status=1
     fi
   done
   echo "     $de: $binaries binary, $sources compiled; optional packages not available: ${unavailable[*]:-none}"
+  if [[ $binpkg == yes ]]; then
+    # Each compiled package costs minutes: a USE flag that differs from the
+    # binary package host is worth fixing
+    echo "     compiled: $(cat /tmp/kernel.log /tmp/world.log /tmp/desktop.log | grep '^\[ebuild' |
+      sed -E 's/^\[[^]]*\] ([^ ]+).*/\1/' | sort -u | tr '\n' ' ')"
+  fi
+  if [[ ${keywords:-} == apps ]]; then check_apps; fi
 done
-exit "$failed"
+exit "$status"

@@ -38,11 +38,12 @@ readonly -a BTRFS_SUBVOLS=("@:/" "@home:/home" "@var:/var" "@tmp:/tmp" "@snapsho
 
 # Settings stored in a configuration file
 readonly -a CONFIG_KEYS=(DISK BOOT_MODE FILESYSTEM SWAP SWAP_GB DESKTOP INIT GPU BINPKG
-  HOSTNAME NETWORK NET_COPY USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
+  HOSTNAME NETWORK NET_COPY BLUETOOTH USERNAME TIMEZONE KEYMAP LOCALE APPS EXTRA_PACKAGES)
 readonly -a SECRET_KEYS=(ROOT_PASSWORD_HASH USER_PASSWORD_HASH)
 readonly -a LAYOUT_KEYS=(PART_EFI PART_SWAP PART_ROOT EFI_UUID SWAP_UUID ROOT_UUID)
 readonly -a MENU_ITEMS=(DISK BOOT_MODE FILESYSTEM SWAP DESKTOP INIT GPU BINPKG
-  HOSTNAME NETWORK USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
+  HOSTNAME NETWORK BLUETOOTH USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE
+  APPS EXTRA_PACKAGES)
 
 # --noreplace: a step repeated by --resume skips packages that are already installed
 # Rules for the settings that are typed in
@@ -57,6 +58,7 @@ readonly -a EMERGE_OPTS=(--ask=n --quiet-build=y --backtrack=300 --noreplace
   --autounmask=y --autounmask-write=y --autounmask-continue=y)
 
 declare -A CFG=() LAYOUT=()
+declare -a READ_KEYS=() # the settings the last file read by read_kv had
 declare -a DE_REQUIRED=() DE_OPTIONAL=() VERIFY_FAILED=()
 DE_NAME="" DM=""
 
@@ -174,6 +176,7 @@ read_kv() {
   shift 2
   local allowed=" $* " re_kv='^([A-Z_]+)=(.*)$' re_sq="^'(.*)'$" re_dq='^"(.*)"$'
   [[ -r $file ]] || die "Cannot read $file"
+  READ_KEYS=()
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
     line=${line%$'\r'}
@@ -183,6 +186,7 @@ read_kv() {
     if [[ $value =~ $re_sq || $value =~ $re_dq ]]; then value=${BASH_REMATCH[1]}; fi
     if [[ $allowed != *" $key "* ]]; then die "$file line $n: unknown setting $key"; fi
     __dst[$key]=$value
+    READ_KEYS+=("$key")
   done <"$file"
 }
 
@@ -423,6 +427,131 @@ net_plan() { # long, for the plan
   esac
 }
 
+# Bluetooth is on by default when this computer has an adapter
+bluetooth_default() {
+  if compgen -G '/sys/class/bluetooth/hci*' >/dev/null; then echo yes; else echo no; fi
+}
+
+# Apps for the Apps setting, one per line:
+#   id|name|package|repository|needs a desktop (1/0)|packages accepted in testing (~amd64)|
+#   packages unmasked in their overlay|service to enable
+# A repository other than gentoo is added only when one of its apps is ticked.
+# The unofficial overlays (and ::kde, which carries newer KDE than Gentoo's
+# stable one) are masked except for the packages listed, so they never replace
+# Gentoo's own packages. Binary packages are used where they exist.
+readonly -a APP_CATALOGUE=(
+  "firefox|Firefox|www-client/firefox-bin|gentoo|1|||"
+  "chrome|Google Chrome|www-client/google-chrome|gentoo|1|||"
+  "brave-origin|Brave Origin|www-client/brave-origin-bin|Miezhiko|1|www-client/brave-origin-bin|www-client/brave-origin-bin|"
+  "ladybird|Ladybird|www-client/ladybird-bin|bentoo|1|www-client/ladybird-bin|www-client/ladybird-bin|"
+  "ghostty|Ghostty|gui-terms/ghostty|gentoo|1|||"
+  "kwi|Kwi (KDE terminal)|gui-terms/kwi|kde|1|gui-terms/kwi dev-libs/libghostty-vt|gui-terms/kwi|"
+  "claude-code|Claude Code|dev-util/claude-code|gentoo|0|||"
+  "opencode|opencode|dev-util/opencode-bin|guru|0|dev-util/opencode-bin||"
+  "grok|Grok|app-misc/grok-bot-bin|bentoo|1|app-misc/grok-bot-bin|app-misc/grok-bot-bin|"
+  "obsidian|Obsidian|app-office/obsidian|guru|1|app-office/obsidian||"
+  "1password|1Password|gui-apps/1password|guru|1|gui-apps/1password app-misc/1password-cli acct-group/onepassword acct-group/onepassword-mcp||"
+  "telegram|Telegram|net-im/telegram-desktop-bin|gentoo|1|net-im/telegram-desktop-bin||"
+  "discord|Discord|net-im/discord|gentoo|1|||"
+  "spotify|Spotify|media-sound/spotify|gentoo|1|||"
+  "transmission|Transmission|net-p2p/transmission|gentoo|1|||"
+  "obs|OBS Studio|media-video/obs-studio|gentoo|1|||"
+  "windscribe|Windscribe|net-vpn/windscribe-bin|vitaly-zdanevich-overlay|1|net-vpn/windscribe-bin acct-group/windscribe acct-user/windscribe|net-vpn/windscribe-bin acct-group/windscribe acct-user/windscribe|windscribe-helper"
+)
+readonly -a MASKED_REPOS=(kde bentoo Miezhiko vitaly-zdanevich-overlay)
+
+app_field() { # app_field ID FIELD(1-8) - fails for an unknown app
+  local entry
+  local -a f=()
+  for entry in "${APP_CATALOGUE[@]}"; do
+    if [[ ${entry%%|*} == "$1" ]]; then
+      IFS='|' read -r -a f <<<"$entry"
+      echo "${f[$2 - 1]:-}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+app_source() { # where an app comes from, for the picker and the plan
+  case $(app_field "$1" 4) in
+    gentoo) echo "Gentoo" ;;
+    guru) echo "GURU (community)" ;;
+    kde) echo "Gentoo KDE overlay" ;;
+    *) echo "third-party overlay $(app_field "$1" 4)" ;;
+  esac
+}
+
+apps_text() { # the ticked apps' names
+  local id names=""
+  local -a ids=()
+  read -ra ids <<<"${CFG[APPS]}"
+  for id in "${ids[@]}"; do names+="${names:+, }$(app_field "$id" 2 || echo "$id")"; done
+  echo "${names:-none}"
+}
+
+# Unticks the apps that need a desktop (for a console install)
+# apps_short WIDTH - as many names as fit, then "+N more"
+apps_short() {
+  local width=$1 id k s n
+  local -a ids=() names=()
+  read -ra ids <<<"${CFG[APPS]}"
+  for id in "${ids[@]}"; do names+=("$(app_field "$id" 2 || echo "$id")"); done
+  n=${#names[@]}
+  if ((n == 0)); then
+    echo none
+    return 0
+  fi
+  for ((k = n; k >= 1; k--)); do
+    printf -v s '%s, ' "${names[@]:0:k}"
+    s=${s%, }
+    if ((k < n)); then s+=" +$((n - k)) more"; fi
+    if ((${#s} <= width || k == 1)); then break; fi
+  done
+  echo "$s"
+}
+
+apps_drop_desktop_only() {
+  local id kept=""
+  local -a ids=()
+  read -ra ids <<<"${CFG[APPS]}"
+  for id in "${ids[@]}"; do
+    if [[ $(app_field "$id" 5 || true) != 1 ]]; then kept+="${kept:+ }$id"; fi
+  done
+  CFG[APPS]=$kept
+}
+
+# The catalogue as value:label entries for the pickers
+app_options() {
+  local -n __ao=$1
+  local entry id name
+  __ao=()
+  for entry in "${APP_CATALOGUE[@]}"; do
+    id=${entry%%|*}
+    if [[ ${CFG[DESKTOP]} == console && $(app_field "$id" 5) == 1 ]]; then continue; fi
+    name=$(app_field "$id" 2)
+    __ao+=("$id:$(printf '%-20s %s' "$name" "$(app_source "$id")")")
+  done
+}
+
+# Settings files saved by older versions lack the newer settings. Give those the
+# values that match how the older versions installed. (Files that only set a few
+# settings, such as an apps list, keep the defaults.)
+legacy_settings() { # legacy_settings KEY_FOUND_IN_THE_FILE...
+  local found=" $* "
+  if [[ $found != *" SWAP "* ]]; then
+    if [[ ${CFG[SWAP_GB]} =~ ^[0-9]+$ ]] && ((10#${CFG[SWAP_GB]} > 0)); then CFG[SWAP]=partition; else CFG[SWAP]=none; fi
+  fi
+  if [[ $found != *" NETWORK "* ]]; then
+    if [[ ${CFG[DESKTOP]} == console ]]; then CFG[NETWORK]=dhcp; else CFG[NETWORK]=networkmanager; fi
+  fi
+  if [[ $found != *" NET_COPY "* ]]; then CFG[NET_COPY]=no; fi
+  if [[ $found != *" BLUETOOTH "* ]]; then CFG[BLUETOOTH]=no; fi
+  if [[ $found != *" APPS "* ]]; then
+    if [[ ${CFG[DESKTOP]} == console ]]; then CFG[APPS]=""; else CFG[APPS]=firefox; fi
+  fi
+}
+
 # One build job per 2 GiB of RAM, at most one per CPU thread: compiling Qt,
 # LLVM or Firefox with more jobs than that runs out of memory.
 build_jobs() {
@@ -433,6 +562,30 @@ build_jobs() {
   if ((jobs < 1)); then jobs=1; fi
   if ((jobs > cpus)); then jobs=$cpus; fi
   echo "$jobs"
+}
+
+# This processor's CPU_FLAGS_X86 (what app-portage/cpuid2cpuflags prints),
+# from the kernel's names for its features.
+cpu_flags_x86() {
+  local desc=/var/db/repos/gentoo/profiles/desc/cpu_flags_x86.desc
+  awk -v desc="$desc" '
+    BEGIN {
+      while ((getline line < desc) > 0) if (line ~ /^[a-z0-9_]+ - /) { split(line, f, " "); known[f[1]] = 1; n++ }
+      if (!n) {
+        split("3dnow 3dnowext aes amx_bf16 amx_int8 amx_tile avx avx2 avx512f avx512dq avx512cd avx512bw avx512vl avx512ifma " \
+          "avx512vbmi avx512_bf16 avx512_bitalg avx512_fp16 avx512_vbmi2 avx512_vnni avx512_vp2intersect " \
+          "avx512_vpopcntdq avx_vnni bmi1 bmi2 f16c fma3 fma4 mmx mmxext padlock pclmul popcnt rdrand " \
+          "sha sse sse2 sse3 sse4_1 sse4_2 sse4a ssse3 vpclmulqdq xop", l, " ")
+        for (i in l) known[l[i]] = 1
+      }
+      ren["pni"] = "sse3"; ren["fma"] = "fma3"; ren["pclmulqdq"] = "pclmul"; ren["sha_ni"] = "sha"
+    }
+    /^flags[ \t]*:/ {
+      for (i = 3; i <= NF; i++) { x = ($i in ren) ? ren[$i] : $i; if (x in known) have[x] = 1 }
+      if ("sse" in have && "mmxext" in known) have["mmxext"] = 1
+      exit
+    }
+    END { for (x in have) print x }' /proc/cpuinfo | sort | tr '\n' ' ' | sed 's/ $//'
 }
 
 set_defaults() {
@@ -450,6 +603,8 @@ set_defaults() {
     [HOSTNAME]=gentoo
     [NETWORK]=networkmanager
     [NET_COPY]=yes
+    [BLUETOOTH]=$(bluetooth_default)
+    [APPS]=firefox
     [USERNAME]=""
     [TIMEZONE]=$(detect_timezone)
     [KEYMAP]=us
@@ -496,6 +651,13 @@ normalize_config() {
     "" | n | no | false | 0) CFG[NET_COPY]=no ;;
     y | yes | true | 1) CFG[NET_COPY]=yes ;;
   esac
+  case ${CFG[BLUETOOTH]:-} in
+    "" | n | no | false | 0 | off) CFG[BLUETOOTH]=no ;;
+    y | yes | true | 1 | on) CFG[BLUETOOTH]=yes ;;
+  esac
+  local -a apps=()
+  read -ra apps <<<"${CFG[APPS],,}"
+  CFG[APPS]="${apps[*]}"
 }
 
 min_root_gib() {
@@ -647,6 +809,16 @@ config_problems() {
     p+=("Network must be networkmanager, dhcp or none")
   fi
   if ! is_one_of "${CFG[NET_COPY]}" yes no; then p+=("NET_COPY must be yes or no"); fi
+  if ! is_one_of "${CFG[BLUETOOTH]}" yes no; then p+=("Bluetooth must be yes or no"); fi
+  local -a apps=()
+  read -ra apps <<<"${CFG[APPS]}"
+  for key in "${apps[@]}"; do
+    if ! app_field "$key" 1 >/dev/null; then
+      p+=("Unknown app '$key'")
+    elif [[ ${CFG[DESKTOP]} == console && $(app_field "$key" 5) == 1 ]]; then
+      p+=("$(app_field "$key" 2) needs a desktop")
+    fi
+  done
   if ! is_one_of "${CFG[DESKTOP]}" kde gnome xfce console; then p+=("Desktop must be kde, gnome, xfce or console"); fi
   if ! is_one_of "${CFG[INIT]}" openrc systemd; then p+=("Init system must be openrc or systemd"); fi
   if ! is_one_of "${CFG[GPU]}" amd intel nvidia other; then p+=("Graphics must be amd, intel, nvidia or other"); fi
@@ -695,6 +867,9 @@ config_notes() {
   if [[ ${CFG[GPU]} == nvidia ]]; then echo "NVIDIA support has not been tested yet."; fi
   if [[ ${CFG[BINPKG]} == no ]]; then echo "Compiling everything from source can take many hours."; fi
   if [[ ${CFG[NETWORK]} == none ]]; then echo "No network is set up: configure it yourself after the first boot."; fi
+  if [[ " ${CFG[APPS]} " == *" claude-code "* ]] && ! grep -qw avx2 /proc/cpuinfo 2>/dev/null; then
+    echo "Claude Code needs a processor with AVX2, which this one lacks, so it will not be installed."
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -714,6 +889,8 @@ menu_label() {
     BINPKG) echo "Binary packages" ;;
     HOSTNAME) echo "Host name" ;;
     NETWORK) echo "Network" ;;
+    BLUETOOTH) echo "Bluetooth" ;;
+    APPS) echo "Apps" ;;
     USERNAME) echo "User name" ;;
     ROOT_PASSWORD_HASH) echo "Root password" ;;
     USER_PASSWORD_HASH) echo "User password" ;;
@@ -744,6 +921,10 @@ menu_value() {
       ;;
     SWAP) swap_text ;;
     NETWORK) net_text ;;
+    BLUETOOTH)
+      if [[ $v == yes ]]; then echo "yes"; else echo "no"; fi
+      ;;
+    APPS) apps_text ;;
     SWAP_GB)
       if [[ $v == 0 ]]; then echo "none"; else echo "$v GiB (root gets the rest of the disk)"; fi
       ;;
@@ -798,6 +979,8 @@ menu_edit() {
     DESKTOP)
       choose v "Desktop:" "kde:KDE Plasma (SDDM)" "gnome:GNOME (GDM)" "xfce:XFCE (LightDM)" \
         "console:Console only (server, no graphical desktop, SSH enabled)"
+      CFG[DESKTOP]=$v
+      if [[ $v == console ]]; then apps_drop_desktop_only; fi
       ;;
     INIT) choose v "Init system:" "openrc:OpenRC" "systemd:systemd" ;;
     GPU)
@@ -818,6 +1001,13 @@ menu_edit() {
       net_apply_choice "$v"
       v=${CFG[NETWORK]}
       ;;
+    BLUETOOTH)
+      choose v "Bluetooth:" "yes:Yes - Bluetooth adapters, the desktop's Bluetooth settings and audio" "no:No"
+      ;;
+    APPS)
+      choose_apps
+      v=${CFG[APPS]}
+      ;;
     USERNAME) ask v "User name (lowercase)" "$v" ;;
     ROOT_PASSWORD_HASH) ask_password v "root" ;;
     USER_PASSWORD_HASH) ask_password v "${CFG[USERNAME]:-the user}" ;;
@@ -831,6 +1021,39 @@ menu_edit() {
   esac
   if [[ $key != DISK ]]; then CFG[$key]=$v; fi
   normalize_config
+}
+
+# Plain prompt for the Apps setting: numbers tick or untick apps
+choose_apps() {
+  local reply n i id
+  local -a opts=() ids=() picked=() nums=()
+  local -A on=()
+  app_options opts
+  read -ra picked <<<"${CFG[APPS]}"
+  for id in "${picked[@]}"; do on[$id]=1; done
+  while true; do
+    printf '\nApps (ticked ones are installed):\n'
+    ids=()
+    for i in "${!opts[@]}"; do
+      id=${opts[i]%%:*}
+      ids+=("$id")
+      printf '  %2d) [%s] %s\n' $((i + 1)) "$([[ -n ${on[$id]:-} ]] && echo x || echo ' ')" "${opts[i]#*:}"
+    done
+    read -r -p "Numbers to tick or untick, separated by spaces (Enter when done): " reply || die "No input (end of file)."
+    if [[ -z $reply ]]; then break; fi
+    read -ra nums <<<"$reply"
+    for n in "${nums[@]}"; do
+      if [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#ids[@]})); then
+        id=${ids[n - 1]}
+        if [[ -n ${on[$id]:-} ]]; then unset "on[$id]"; else on[$id]=1; fi
+      fi
+    done
+  done
+  picked=()
+  for id in "${ids[@]}"; do
+    if [[ -n ${on[$id]:-} ]]; then picked+=("$id"); fi
+  done
+  CFG[APPS]="${picked[*]}"
 }
 
 menu_save() {
@@ -899,9 +1122,14 @@ run_menu() {
 
 UI=plain
 TUI_ACTIVE=0 TUI_USED=0 TUI_ROWS=24 TUI_COLS=80 TUI_POS=0 TUI_STTY="" TUI_RESIZED=0 TUI_CHOICE=0
-TB="" TUI_BG="" TUI_BG_FRAME="" TUI_BG_SIZE=""
+TUI_SIZE_OK=0 TB="" TUI_BG="" TUI_BG_FRAME="" TUI_BG_SIZE="" TB_KIND="" TB_SHOWN="" TB_SHOWN_SIZE=""
 PROGRESS_PID="" INSTALL_START=0 LOG_START=0 LAST_ERROR="" UNFINISHED=0
-declare -a DISK_VALUES=() DISK_LABELS=() PROG_TITLES=() PROG_LABELS=()
+declare -a DISK_VALUES=() DISK_LABELS=() PROG_TITLES=() PROG_LABELS=() PROG_DUR=()
+PROG_T0=0
+# The settings screen's rows, problems and notes (see tui_cache)
+TUI_CACHE_OK=0 TUI_CACHE_LW="" TUI_PROBLEMS="" TUI_NOTES="" TUI_TODO=0
+declare -a TUI_DISK_LINES=()
+declare -A TUI_ROW_LABEL=() TUI_ROW_VALUE=() TUI_NOW=() TUI_ATTN=() TUI_HELP=()
 readonly T_RESET=$'\e[0m' T_BOLD=$'\e[1m' T_DIM=$'\e[2m' T_REV=$'\e[7m' T_ACCENT=$'\e[35m' \
   T_RED=$'\e[31m' T_GREEN=$'\e[32m' T_YELLOW=$'\e[33m' T_BAR=$'\e[1;37;45m' \
   T_BAR_RED=$'\e[1;37;41m'
@@ -930,10 +1158,12 @@ tui_glyphs() {
   fi
 }
 
+# tui_size [force] - asks the terminal only after it was resized (SIGWINCH)
 tui_size() {
   local rows=0 cols=0
+  if ((TUI_SIZE_OK)) && [[ ${1:-} != force ]]; then return 0; fi
   read -r rows cols < <(stty size </dev/tty 2>/dev/null || echo "0 0")
-  if ((rows > 0 && cols > 0)); then TUI_ROWS=$rows TUI_COLS=$cols; fi
+  if ((rows > 0 && cols > 0)); then TUI_ROWS=$rows TUI_COLS=$cols TUI_SIZE_OK=1; fi
 }
 
 tui_start() {
@@ -942,10 +1172,11 @@ tui_start() {
   tui_glyphs
   TUI_STTY=$(stty -g </dev/tty 2>/dev/null || true)
   stty -echo </dev/tty 2>/dev/null || true # keys pressed while busy are not echoed
-  printf '\e[?1049h\e[?25l\e[H\e[2J' >/dev/tty
+  printf '\e[?1049h\e[?25l\e[?7l\e[H\e[2J' >/dev/tty
+  TB_SHOWN=""
   TUI_ACTIVE=1
-  trap 'TUI_RESIZED=1' WINCH
-  tui_size
+  trap 'TUI_RESIZED=1 TUI_SIZE_OK=0' WINCH
+  tui_size force
 }
 
 tui_stop() {
@@ -953,7 +1184,7 @@ tui_stop() {
   TUI_ACTIVE=0
   # The Linux console has no alternate screen, so clear it instead
   if [[ $TERM == linux ]]; then printf '\e[0m\e[H\e[2J' >/dev/tty; fi
-  printf '\e[0m\e[?25h\e[?1049l' >/dev/tty
+  printf '\e[0m\e[?7h\e[?25h\e[?1049l' >/dev/tty
   if [[ -n $TUI_STTY ]]; then stty "$TUI_STTY" </dev/tty 2>/dev/null || true; fi
 }
 
@@ -1008,9 +1239,28 @@ tui_key() {
   esac
 }
 
-tb_reset() { TB=$'\e[0m\e[H\e[2J'; }
+# tb_reset [KIND] - starts a frame of KIND (default: the screen behind the
+# dialogs, or "dialog" without one). Every screen paints all of its cells, so
+# a frame is drawn over the last one; the screen is cleared only when another
+# kind of screen is shown or the size changed. Clearing on every key flickers.
+tb_reset() {
+  TB=$'\e[0m'
+  TB_KIND=${1:-${TUI_BG:-dialog}}
+}
 tb_at() { TB+=$'\e['"$1;$2H$3"; } # tb_at ROW COL TEXT
-tb_flush() { printf '%s' "$TB" >/dev/tty; }
+# tb_flush [force] - while keys are waiting, they are handled first and the
+# screen is drawn once they run out, so held arrow keys and fast typing never
+# queue up behind redraws ("force" draws anyway: the progress screen reads no
+# keys). The frame is one synchronized update on terminals that support it.
+tb_flush() {
+  local clear=""
+  if [[ ${1:-} != force ]] && read -r -t 0 </dev/tty 2>/dev/null; then return 0; fi
+  if [[ $TB_KIND == dialog || $TB_KIND != "$TB_SHOWN" || $TB_SHOWN_SIZE != "$TUI_ROWS:$TUI_COLS" ]]; then
+    clear=$'\e[2J'
+  fi
+  printf '\e[?2026h%s%s\e[?2026l' "$clear" "$TB" >/dev/tty
+  TB_SHOWN=$TB_KIND TB_SHOWN_SIZE=$TUI_ROWS:$TUI_COLS
+}
 
 # fit VAR TEXT WIDTH - TEXT cut or padded to exactly WIDTH characters
 fit() {
@@ -1288,6 +1538,118 @@ tui_select() {
   done
 }
 
+# tui_checklist VAR TITLE TEXT value:label... - tick any number of entries with
+# Space; Enter keeps the ticks, Esc cancels. VAR holds the ticked values
+# separated by spaces, in list order. Long lists can be searched by typing.
+tui_checklist() {
+  local -n __ticks=$1
+  local title=$2 text=$3 item key filter="" cur=0 pos top=0 i n w h list_h hn search=0 row line idx vi mark
+  shift 3
+  local -a values=() labels=() shown=() help=() picked=()
+  local -A on=()
+  for item in "$@"; do
+    values+=("${item%%:*}")
+    labels+=("${item#*:}")
+  done
+  read -ra picked <<<"$__ticks"
+  for item in "${picked[@]}"; do on[$item]=1; done
+  if ((${#values[@]} > 8)); then search=1; fi
+  while true; do
+    shown=()
+    for i in "${!values[@]}"; do
+      if [[ -z $filter || ${labels[i],,} == *"${filter,,}"* ]]; then shown+=("$i"); fi
+    done
+    n=${#shown[@]} pos=0
+    for i in "${!shown[@]}"; do
+      if ((shown[i] == cur)); then pos=$i; fi
+    done
+    if ((n > 0)); then cur=${shown[pos]}; fi
+
+    tui_size
+    w=$((TUI_COLS - 6))
+    if ((w > 78)); then w=78; fi
+    wrap help "$text" $((w - 4))
+    hn=${#help[@]}
+    list_h=$((TUI_ROWS - 6 - hn - (hn > 0) - search * 2))
+    if ((list_h > n)); then list_h=$n; fi
+    if ((list_h < 1)); then list_h=1; fi
+    h=$((4 + hn + (hn > 0) + search * 2 + list_h))
+    if ((pos < top)); then top=$pos; fi
+    if ((pos >= top + list_h)); then top=$((pos - list_h + 1)); fi
+    if ((top > n - list_h)); then top=$((n - list_h)); fi
+    if ((top < 0)); then top=0; fi
+
+    tui_background
+    tui_centre "$h" "$w"
+    tb_box "$DR" "$DC" "$h" "$w" "$title (${#on[@]} ticked)" "$T_ACCENT"
+    row=$((DR + 1))
+    for line in "${help[@]}"; do
+      tb_at "$row" $((DC + 2)) "$line"
+      row=$((row + 1))
+    done
+    if ((hn)); then row=$((row + 1)); fi
+    if ((search)); then
+      fit line "Search: $filter" $((w - 4))
+      tb_at "$row" $((DC + 2)) "$T_BOLD$line$T_RESET"
+      row=$((row + 2))
+    fi
+    for ((i = 0; i < list_h; i++)); do
+      idx=$((top + i))
+      if ((idx < n)); then
+        vi=${shown[idx]}
+        mark="[ ]"
+        if [[ -n ${on[${values[vi]}]:-} ]]; then mark="[x]"; fi
+        if ((idx == pos)); then
+          fit line "$G_SEL $mark ${labels[vi]}" $((w - 4))
+          tb_at $((row + i)) $((DC + 2)) "$T_REV$line$T_RESET"
+        else
+          fit line "  $mark ${labels[vi]}" $((w - 4))
+          tb_at $((row + i)) $((DC + 2)) "$line"
+        fi
+      elif ((n == 0 && i == 0)); then
+        tb_at $((row + i)) $((DC + 2)) "${T_YELLOW}No match for '$filter'$T_RESET"
+      fi
+    done
+    line="$G_UPDOWN move   Space tick   Enter done   Esc cancel"
+    if ((search)); then line+="   type to search"; fi
+    tb_at $((DR + h - 2)) $((DC + 2)) "$T_DIM$line$T_RESET"
+    tb_flush
+
+    tui_key key
+    case $key in
+      UP) if ((pos > 0)); then cur=${shown[pos - 1]}; fi ;;
+      DOWN) if ((pos < n - 1)); then cur=${shown[pos + 1]}; fi ;;
+      PGUP) if ((n)); then cur=${shown[pos > list_h ? pos - list_h : 0]}; fi ;;
+      PGDN) if ((n)); then cur=${shown[pos + list_h < n ? pos + list_h : n - 1]}; fi ;;
+      HOME) if ((n)); then cur=${shown[0]}; fi ;;
+      END) if ((n)); then cur=${shown[n - 1]}; fi ;;
+      ' ')
+        if ((n)); then
+          if [[ -n ${on[${values[cur]}]:-} ]]; then unset "on[${values[cur]}]"; else on[${values[cur]}]=1; fi
+        fi
+        ;;
+      ENTER)
+        picked=()
+        for item in "${values[@]}"; do
+          if [[ -n ${on[$item]:-} ]]; then picked+=("$item"); fi
+        done
+        __ticks="${picked[*]}"
+        return 0
+        ;;
+      ESC)
+        if [[ -z $filter ]]; then return 1; fi
+        filter=""
+        ;;
+      BACKSPACE) filter=${filter%?} ;;
+      CTRL_U) filter="" ;;
+      RESIZE | LEFT | RIGHT | TAB | DELETE | UNKNOWN) ;;
+      *)
+        if ((search)) && ((${#key} == 1)) && [[ $key == [[:print:]] ]]; then filter+=$key; fi
+        ;;
+    esac
+  done
+}
+
 # tui_input VAR TITLE TEXT [MASK] [SETTING] [ERROR] - one-line text field. On
 # Enter the value is checked with field_problem SETTING. Returns 1 for Esc.
 tui_input() {
@@ -1445,7 +1807,7 @@ net_apply_choice() {
 
 help_text() {
   case $1 in
-    DISK) echo "The disk Gentoo is installed on. Everything on it is erased: it gets a new partition table with an EFI partition (UEFI), swap if you want it, and the root partition on the rest." ;;
+    DISK) echo "The disk Gentoo is installed on. Everything on it is erased and it gets a new partition table." ;;
     BOOT_MODE) echo "How the computer starts the installed system. Keep the detected mode unless the disk will go into another computer." ;;
     FILESYSTEM) echo "ext4 is simple and proven. Btrfs adds zstd compression and subvolumes (@, @home, @var, @tmp, @snapshots) for snapshots." ;;
     SWAP) echo "zram is compressed swap in RAM, which Fedora and Arch use by default: as large as the RAM (at most 8 GiB), with nothing on the disk. A swap partition also allows hibernation; with both, zram is used first." ;;
@@ -1454,6 +1816,8 @@ help_text() {
     GPU) echo "Which graphics drivers to set up. The default is what was detected in this computer." ;;
     BINPKG) echo "Gentoo's signed, precompiled packages make the installation many times faster. Without them everything is compiled from source, which can take many hours." ;;
     HOSTNAME) echo "The computer's name on the network." ;;
+    BLUETOOTH) echo "Bluetooth adapters with the desktop's Bluetooth settings and Bluetooth audio. On by default when this computer has an adapter." ;;
+    APPS) echo "Apps to install with the system; only Firefox is ticked by default. Apps from GURU (Gentoo's community repository) and third-party overlays are marked: only the ticked packages are taken from those overlays. An app that cannot be installed is listed at the end and does not stop the installation." ;;
     NETWORK) echo "NetworkManager handles wired and Wi-Fi networks; change it later with nmtui or the desktop's network settings. It can bring along the connections saved on this live system, Wi-Fi passwords included, so the network used for the installation works on the first boot. Simple DHCP only sets up wired interfaces." ;;
     USERNAME) echo "Your everyday account. It can use sudo with its own password." ;;
     ROOT_PASSWORD_HASH) echo "Password of the administrator account, root. Only a SHA-512 hash of it is kept." ;;
@@ -1498,6 +1862,9 @@ tui_needs_attention() {
     NETWORK)
       if ! is_one_of "${CFG[NETWORK]}" networkmanager dhcp none; then return 0; fi
       ;;
+    APPS)
+      if [[ $2 == *"Unknown app"* || $2 == *"needs a desktop"* ]]; then return 0; fi
+      ;;
     HOSTNAME | USERNAME | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
       if [[ -n $(field_problem "$1" "${CFG[$1]}") ]]; then return 0; fi
       ;;
@@ -1505,17 +1872,43 @@ tui_needs_attention() {
   return 1
 }
 
+# tui_cache LEFT_WIDTH - works out what the settings screen shows. Moving the
+# cursor only redraws; this runs again after a setting changed (TUI_CACHE_OK=0).
+tui_cache() {
+  local lw=$1 item part size short line
+  if ((TUI_CACHE_OK)) && [[ $TUI_CACHE_LW == "$lw" ]]; then return 0; fi
+  TUI_PROBLEMS=$(config_problems)
+  TUI_NOTES=$(config_notes)
+  TUI_TODO=0
+  if [[ -n $TUI_PROBLEMS ]]; then TUI_TODO=$(wc -l <<<"$TUI_PROBLEMS"); fi
+  for item in "${MENU_ITEMS[@]}"; do
+    TUI_ROW_LABEL[$item]=$(menu_label "$item")
+    TUI_NOW[$item]=$(tui_value "$item")
+    TUI_ROW_VALUE[$item]=${TUI_NOW[$item]}
+    TUI_ATTN[$item]=0
+    if tui_needs_attention "$item" "$TUI_PROBLEMS"; then TUI_ATTN[$item]=1; fi
+    TUI_HELP[$item]=$(help_text "$item")
+  done
+  TUI_HELP[INSTALL]=$(help_text INSTALL)
+  TUI_ROW_VALUE[APPS]=$(apps_short $((lw - 22)))
+  TUI_DISK_LINES=()
+  if [[ -b ${CFG[DISK]} ]]; then
+    while IFS='|' read -r part size short _; do
+      printf -v line '%-10s%8s  %s' "${part#/dev/}" "$size" "$short"
+      TUI_DISK_LINES+=("$line")
+    done < <(disk_layout)
+  fi
+  TUI_CACHE_OK=1 TUI_CACHE_LW=$lw
+}
+
 tui_draw_main() {
-  local lw=46 rw body inner first i idx item label value line row color problems notes count
-  local -a items=("${MENU_ITEMS[@]}" SAVE INSTALL QUIT) help=() todo=() bottom=()
+  local lw=46 rw body inner first i idx item label value line row color
+  local -a items=("${MENU_ITEMS[@]}" INSTALL) help=() todo=() bottom=()
   tui_size
   if ((TUI_COLS >= 110)); then lw=54; fi
   rw=$((TUI_COLS - lw))
   body=$((TUI_ROWS - 2)) inner=$((TUI_ROWS - 4))
-  problems=$(config_problems)
-  notes=$(config_notes)
-  count=0
-  if [[ -n $problems ]]; then count=$(wc -l <<<"$problems"); fi
+  tui_cache "$lw"
 
   tb_bar 1 "$T_BAR" " Gentoo installer $VERSION" "Gentoo Linux, amd64 "
 
@@ -1527,23 +1920,17 @@ tui_draw_main() {
     idx=$((first + i))
     if ((idx >= ${#items[@]})); then break; fi
     item=${items[idx]} color=""
-    case $item in
-      SAVE) label="Save settings" value="" ;;
-      INSTALL)
-        label="Install"
-        if ((count)); then
-          value="$count to do first" color=$T_YELLOW
-        else
-          value="ready" color=$T_GREEN$T_BOLD
-        fi
-        ;;
-      QUIT) label="Quit" value="" ;;
-      *)
-        label=$(menu_label "$item")
-        value=$(tui_value "$item")
-        if tui_needs_attention "$item" "$problems"; then color=$T_YELLOW; fi
-        ;;
-    esac
+    if [[ $item == INSTALL ]]; then
+      label="Install"
+      if ((TUI_TODO)); then
+        value="$TUI_TODO to do first" color=$T_YELLOW
+      else
+        value="ready" color=$T_GREEN$T_BOLD
+      fi
+    else
+      label=${TUI_ROW_LABEL[$item]} value=${TUI_ROW_VALUE[$item]}
+      if [[ ${TUI_ATTN[$item]} == 1 ]]; then color=$T_YELLOW; fi
+    fi
     fit label "$label" 15
     fit value "$value" $((lw - 22))
     if ((idx == TUI_POS)); then
@@ -1553,36 +1940,38 @@ tui_draw_main() {
     fi
   done
 
-  # Help and problems on the right
+  # Help, the current value and what is still to do on the right
   item=${items[TUI_POS]}
-  case $item in
-    SAVE) label="Save settings" ;;
-    INSTALL) label="Install" ;;
-    QUIT) label="Quit" ;;
-    *) label=$(menu_label "$item") ;;
-  esac
+  if [[ $item == INSTALL ]]; then label="Install"; else label=${TUI_ROW_LABEL[$item]}; fi
   tb_box 2 $((lw + 1)) "$body" "$rw" "$label" "$T_ACCENT"
-  wrap help "$(help_text "$item")" $((rw - 4))
-  if [[ $item != SAVE && $item != INSTALL && $item != QUIT ]]; then
+  wrap help "${TUI_HELP[$item]}" $((rw - 4))
+  if [[ $item != INSTALL ]]; then
     help+=("")
-    wrap bottom "Now: $(tui_value "$item")" $((rw - 4))
+    wrap bottom "Now: ${TUI_NOW[$item]}" $((rw - 4))
     help+=("${bottom[@]}")
   fi
+  if [[ $item == DISK ]] && ((${#TUI_DISK_LINES[@]})); then
+    help+=("" "New partitions:")
+    for line in "${TUI_DISK_LINES[@]}"; do
+      fit line "$line" $((rw - 4))
+      help+=("$T_ACCENT$line$T_RESET")
+    done
+  fi
   bottom=()
-  if [[ -n $problems ]]; then
+  if [[ -n $TUI_PROBLEMS ]]; then
     bottom+=("${T_YELLOW}To do before installing:$T_RESET")
     while IFS= read -r line; do
       wrap todo "$G_DOT $line" $((rw - 6))
       for line in "${todo[@]}"; do bottom+=("$T_YELLOW  $line$T_RESET"); done
-    done <<<"$problems"
+    done <<<"$TUI_PROBLEMS"
   else
     bottom+=("${T_GREEN}${T_BOLD}Ready to install.$T_RESET")
   fi
-  if [[ -n $notes ]]; then
+  if [[ -n $TUI_NOTES ]]; then
     while IFS= read -r line; do
       wrap todo "$G_DOT $line" $((rw - 6))
       for line in "${todo[@]}"; do bottom+=("$T_DIM  $line$T_RESET"); done
-    done <<<"$notes"
+    done <<<"$TUI_NOTES"
   fi
   if ((${#bottom[@]} > inner - 2)); then bottom=("${bottom[@]:0:inner-2}"); fi
   row=3
@@ -1598,7 +1987,21 @@ tui_draw_main() {
   done
 
   # Keys (what is still to do is on the right and in the Install row)
-  tb_at "$TUI_ROWS" 2 "$T_DIM$G_UPDOWN move   Enter change   i install   s save   q quit$T_RESET"
+  tb_at "$TUI_ROWS" 2 "$T_DIM$G_UPDOWN move   Enter change   i install   s save   ? keys   q quit$T_RESET"$'\e[K'
+}
+
+# The keys, for the "?" key on the settings screen
+tui_keys_help() {
+  tui_message "Keys" "$G_UPDOWN, j and k     move between the settings
+Home and End       first and last setting
+Enter or Space     change the selected setting
+i                  install (the plan is shown first)
+s                  save the settings to a file
+q or Esc           quit without changing anything
+
+In lists, type to search; Esc clears the search, then goes back. In the apps list, Space ticks an app and Enter is done. Esc in any question goes back without changing anything.
+
+An installation that stops can continue where it stopped: $SCRIPT_CMD --resume"
 }
 
 tui_pick_disk() {
@@ -1652,6 +2055,8 @@ tui_edit() {
     DESKTOP)
       tui_select v "Desktop" "$(help_text DESKTOP)" "kde:KDE Plasma (SDDM)" "gnome:GNOME (GDM)" \
         "xfce:XFCE (LightDM)" "console:Console only (server, SSH enabled)" || return 0
+      CFG[DESKTOP]=$v
+      if [[ $v == console ]]; then apps_drop_desktop_only; fi
       ;;
     INIT) tui_select v "Init system" "$(help_text INIT)" "openrc:OpenRC" "systemd:systemd" || return 0 ;;
     GPU)
@@ -1669,6 +2074,14 @@ tui_edit() {
       tui_select v "Network" "$(help_text NETWORK)" "${opts[@]}" || return 0
       net_apply_choice "$v"
       return 0
+      ;;
+    BLUETOOTH)
+      tui_select v "Bluetooth" "$(help_text BLUETOOTH)" \
+        "yes:Yes, set up Bluetooth" "no:No Bluetooth" || return 0
+      ;;
+    APPS)
+      app_options opts
+      tui_checklist v "Apps" "$(help_text APPS)" "${opts[@]}" || return 0
       ;;
     USERNAME) tui_input v "User name" "$(help_text USERNAME) Lowercase letters, digits, '_' and '-'." 0 USERNAME || return 0 ;;
     ROOT_PASSWORD_HASH) tui_password v root || return 0 ;;
@@ -1733,7 +2146,7 @@ tui_plan_screen() {
     inner=$((TUI_ROWS - 7))
     if ((top > ${#lines[@]} - inner)); then top=$((${#lines[@]} - inner)); fi
     if ((top < 0)); then top=0; fi
-    tb_reset
+    tb_reset plan
     tb_bar 1 "$T_BAR" " Installation plan" "Esc back "
     tb_box 2 1 $((inner + 2)) "$TUI_COLS" "" "$T_ACCENT"
     for ((i = 0; i < inner && top + i < ${#lines[@]}; i++)); do
@@ -1742,16 +2155,24 @@ tui_plan_screen() {
       tb_at $((3 + i)) 3 "$line"
     done
     if ((OPT_DRY_RUN)); then
-      tb_at $((TUI_ROWS - 3)) 2 "${T_BOLD}Dry run:$T_RESET nothing is changed."
+      tb_at $((TUI_ROWS - 3)) 2 "${T_BOLD}Dry run:$T_RESET nothing is changed."$'\e[K'
       fit line "Enter saves the settings to $(default_config_path)." $((TUI_COLS - 2))
-      tb_at $((TUI_ROWS - 2)) 2 "$line"
+      tb_at $((TUI_ROWS - 2)) 2 "$line"$'\e[K'
     else
-      tb_at $((TUI_ROWS - 3)) 2 "$T_RED${T_BOLD}Everything on $disk will be erased.$T_RESET"
+      tb_at $((TUI_ROWS - 3)) 2 "$T_RED${T_BOLD}Everything on $disk will be erased.$T_RESET"$'\e[K'
       fit line "${typed}_" 20
-      tb_at $((TUI_ROWS - 2)) 2 "Type $T_BOLD$disk$T_RESET and press Enter to start: $T_REV$line$T_RESET"
-      tb_at $((TUI_ROWS - 1)) 2 "$T_RED$error$T_RESET"
+      tb_at $((TUI_ROWS - 2)) 2 "Type $T_BOLD$disk$T_RESET and press Enter to start: $T_REV$line$T_RESET"$'\e[K'
+      tb_at $((TUI_ROWS - 1)) 2 "$T_RED$error$T_RESET"$'\e[K'
     fi
-    tb_at "$TUI_ROWS" 2 "$T_DIM$G_UPDOWN scroll   Enter start   Esc back to the settings$T_RESET"
+    line="$G_UPDOWN scroll"
+    if ((top > 0 && top + inner < ${#lines[@]})); then
+      line+=" (more above and below)"
+    elif ((top + inner < ${#lines[@]})); then
+      line+=" (more below)"
+    elif ((top > 0)); then
+      line+=" (more above)"
+    fi
+    tb_at "$TUI_ROWS" 2 "$T_DIM$line   Enter start   Esc back to the settings$T_RESET"$'\e[K'
     tb_flush
     tui_key key
     case $key in
@@ -1781,7 +2202,7 @@ tui_plan_screen() {
 # The settings screen. Returns when the plan was confirmed.
 tui_menu() {
   local key n problems
-  local -a items=("${MENU_ITEMS[@]}" SAVE INSTALL QUIT)
+  local -a items=("${MENU_ITEMS[@]}" INSTALL)
   n=${#items[@]}
   TUI_BG=tui_draw_main
   while true; do
@@ -1790,12 +2211,19 @@ tui_menu() {
     tb_flush
     TUI_BG_FRAME=""
     tui_key key
+    # Moving around only redraws; the rest can change settings, so the
+    # screen's values are worked out again after them
     case $key in
-      UP | k) TUI_POS=$(((TUI_POS - 1 + n) % n)) ;;
-      DOWN | j | TAB) TUI_POS=$(((TUI_POS + 1) % n)) ;;
-      HOME | PGUP) TUI_POS=0 ;;
-      END | PGDN) TUI_POS=$((n - 1)) ;;
-      s | S) tui_save ;;
+      UP | k) TUI_POS=$(((TUI_POS - 1 + n) % n)) && continue ;;
+      DOWN | j | TAB) TUI_POS=$(((TUI_POS + 1) % n)) && continue ;;
+      HOME | PGUP) TUI_POS=0 && continue ;;
+      END | PGDN) TUI_POS=$((n - 1)) && continue ;;
+      RESIZE | UNKNOWN) continue ;;
+      '?')
+        tui_keys_help
+        continue
+        ;;
+      s | S) key=SAVE ;;
       q | Q | ESC) key=QUIT ;;
       i | I) key=INSTALL ;;
       ENTER | RIGHT | l | ' ') key=${items[TUI_POS]} ;;
@@ -1818,11 +2246,12 @@ tui_menu() {
           return 0
         fi
         ;;
-      DISK | BOOT_MODE | FILESYSTEM | SWAP | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | NETWORK | USERNAME | \
+      DISK | BOOT_MODE | FILESYSTEM | SWAP | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | NETWORK | BLUETOOTH | APPS | USERNAME | \
         ROOT_PASSWORD_HASH | USER_PASSWORD_HASH | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
         tui_edit "$key"
         ;;
     esac
+    TUI_CACHE_OK=0
   done
 }
 
@@ -1841,46 +2270,74 @@ elapsed_text() { # elapsed_text SECONDS
   fi
 }
 
-progress_draw() { # progress_draw STEP FINISHED CURRENT TOTAL PACKAGE TICK
-  local cur=$1 finished=$2 current=$3 total=$4 pkg=$5 tick=$6 lw=30 rw first i idx mark line row nh lh title pct bar fill
+short_elapsed() { # short_elapsed SECONDS - at most 6 characters
+  local s=$1
+  if ((s >= 3600)); then
+    printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60))
+  elif ((s >= 60)); then
+    printf '%dm%02ds' $((s / 60)) $((s % 60))
+  else
+    printf '%ds' "$s"
+  fi
+}
+
+# progress_draw STEP FINISHED CURRENT TOTAL RUNNING PACKAGE TICK; PROG_DUR
+# holds how long each step took, PROG_T0 when the current one started
+progress_draw() {
+  local cur=$1 finished=$2 current=$3 total=$4 running=$5 pkg=$6 tick=$7 lw=32 rw first i idx mark line row nh lh
+  local title pct bar fill dur done_text
   local spin=('-' '\' '|' '/')
   local -a log=()
-  tui_size
+  tui_size force
   rw=$((TUI_COLS - lw))
   title="Installing $DE_NAME ($(menu_value INIT)) on ${CFG[DISK]}"
-  tb_reset
+  tb_reset progress
   tb_bar 1 "$T_BAR" " $title" "step $((cur < 0 ? 1 : cur + 1)) of ${#PROG_LABELS[@]}   $(elapsed_text $(($(date +%s) - INSTALL_START))) "
 
-  # Steps
+  # Steps, with the time each took
   tb_box 2 1 $((TUI_ROWS - 3)) "$lw" "Steps" "$T_ACCENT"
   nh=$((TUI_ROWS - 5)) first=0
   if ((cur >= nh)); then first=$((cur - nh + 2)); fi
   for ((i = 0; i < nh; i++)); do
     idx=$((first + i))
     if ((idx >= ${#PROG_LABELS[@]})); then break; fi
-    fit line "${PROG_LABELS[idx]}" $((lw - 6))
-    if ((idx < cur)); then
-      mark="$T_GREEN$G_OK$T_RESET $line"
+    fit line "${PROG_LABELS[idx]}" $((lw - 13))
+    dur=""
+    if ((idx < cur)) && [[ -n ${PROG_DUR[idx]:-} ]]; then
+      dur=$(short_elapsed "${PROG_DUR[idx]}")
     elif ((idx == cur)); then
-      mark="$T_ACCENT$T_BOLD$G_NOW $line$T_RESET"
+      dur=$(short_elapsed $(($(date +%s) - PROG_T0)))
+    fi
+    printf -v dur '%6s' "$dur"
+    if ((idx < cur)); then
+      mark="$T_GREEN$G_OK$T_RESET $line $T_DIM$dur$T_RESET"
+    elif ((idx == cur)); then
+      mark="$T_ACCENT$T_BOLD$G_NOW $line $dur$T_RESET"
     else
       mark="$T_DIM$G_TODO $line$T_RESET"
     fi
     tb_at $((3 + i)) 3 "$mark"
   done
 
-  # What happens now
+  # What happens now, from emerge's "(N of M)" and "Jobs: N of M complete" lines
   tb_box 2 $((lw + 1)) 7 "$rw" "Now" "$T_ACCENT"
   if ((cur >= 0)); then line=${PROG_TITLES[cur]}; else line="Starting"; fi
   fit line "$line" $((rw - 4))
   tb_at 3 $((lw + 3)) "$T_BOLD$line$T_RESET"
+  if ((finished > total)); then finished=$total; fi
   if ((total > 0)); then
     pct=$((finished * 100 / total))
     fill=$(((rw - 14) * finished / total))
     printf -v bar '%*s' "$fill" ''
     printf -v line '%*s' $((rw - 14 - fill)) ''
     bar=${bar// /$G_FULL}${line// /$G_EMPTY}
-    tb_at 5 $((lw + 3)) "Package $((current > 0 ? current : finished)) of $total"
+    if ((running > 1)); then
+      done_text="$finished of $total packages done, $running at a time"
+    else
+      done_text="Package $((current > finished ? current : finished)) of $total"
+    fi
+    fit line "$done_text" $((rw - 4))
+    tb_at 5 $((lw + 3)) "$line"
     tb_at 6 $((lw + 3)) "$T_ACCENT$bar$T_RESET $pct%"
     fit line "$pkg" $((rw - 4))
     tb_at 7 $((lw + 3)) "$T_DIM$line$T_RESET"
@@ -1902,38 +2359,54 @@ progress_draw() { # progress_draw STEP FINISHED CURRENT TOTAL PACKAGE TICK
 
   fit line "Log: $LOG_FILE   Ctrl-C stops; --resume continues" $((TUI_COLS - 2))
   tb_at "$TUI_ROWS" 2 "$T_DIM$line$T_RESET"
-  tb_flush
+  tb_flush force
 }
 
 progress_loop() {
-  local offset=$LOG_START size line cur=-1 finished=0 current=0 total=0 pkg="" tick=0 i
+  local offset=$LOG_START size line cur=-1 finished=0 current=0 total=0 running=0 pkg="" tick=0 i now
   local re='\(([0-9]+) of ([0-9]+)\) ([^ :]+)'
+  local jobs_re='Jobs: ([0-9]+) of ([0-9]+) complete(, ([0-9]+) running)?'
   trap - ERR EXIT
   trap 'exit 0' TERM
   set +e
+  PROG_DUR=() PROG_T0=$(date +%s)
   while true; do
     size=$(stat -c %s "$LOG_FILE" 2>/dev/null || echo "$offset")
     if ((size > offset)); then
+      now=$(date +%s)
       while IFS= read -r line; do
         case $line in
           '==> '*)
             for i in "${!PROG_TITLES[@]}"; do
-              if [[ ${PROG_TITLES[i]} == "${line#'==> '}" ]]; then cur=$i finished=0 current=0 total=0 pkg=""; fi
+              if [[ ${PROG_TITLES[i]} == "${line#'==> '}" ]]; then
+                if ((cur >= 0)); then PROG_DUR[cur]=$((now - PROG_T0)); fi
+                cur=$i finished=0 current=0 total=0 running=0 pkg="" PROG_T0=$now
+              fi
             done
             ;;
           '>>> Emerging '* | '>>> Installing '*)
             if [[ $line =~ $re ]]; then
+              # Another emerge in the same step starts counting again
+              if ((BASH_REMATCH[2] != total)); then finished=0 running=0; fi
               current=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]} pkg=${BASH_REMATCH[3]}
             fi
             ;;
           '>>> Completed '*)
-            if [[ $line =~ $re ]]; then finished=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}; fi
+            # With several packages at a time they finish out of order
+            if [[ $line =~ $re ]] && ((BASH_REMATCH[2] != total || BASH_REMATCH[1] > finished)); then
+              finished=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+            fi
+            ;;
+          '>>> Jobs: '*)
+            if [[ $line =~ $jobs_re ]]; then
+              finished=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]} running=${BASH_REMATCH[4]:-0}
+            fi
             ;;
         esac
       done < <(tail -c +$((offset + 1)) "$LOG_FILE" | head -c $((size - offset)))
       offset=$size
     fi
-    progress_draw "$cur" "$finished" "$current" "$total" "$pkg" "$tick"
+    progress_draw "$cur" "$finished" "$current" "$total" "$running" "$pkg" "$tick"
     tick=$((tick + 1))
     sleep 1
   done
@@ -1946,7 +2419,7 @@ progress_start() {
     PROG_TITLES+=("$(step_title "$key")")
     PROG_LABELS+=("$(step_label "$key")")
   done
-  INSTALL_START=$(date +%s)
+  if ((INSTALL_START == 0)); then INSTALL_START=$(date +%s); fi
   progress_loop &
   PROGRESS_PID=$!
 }
@@ -1977,7 +2450,7 @@ tui_error_screen() { # tui_error_screen EXIT_CODE
     reason=$(last_errors)
   fi
   tui_size
-  tb_reset
+  tb_reset error
   tb_bar 1 "$T_BAR_RED" " The installation stopped" "$(elapsed_text $(($(date +%s) - INSTALL_START))) "
   wrap lines "${reason:-The reason is in the log.}" $((w - 2))
   if ((${#lines[@]} > 5)); then lines=("${lines[@]:0:5}"); fi
@@ -2001,7 +2474,7 @@ tui_error_screen() { # tui_error_screen EXIT_CODE
   fit line "Full log: $LOG_FILE" $((TUI_COLS - 2))
   tb_at $((TUI_ROWS - 1)) 2 "$line"
   tb_at "$TUI_ROWS" 2 "${T_DIM}Press any key to leave$T_RESET"
-  tb_flush
+  tb_flush force
   tui_drain
   IFS= read -rsn1 line </dev/tty 2>/dev/null || true
 }
@@ -2018,12 +2491,12 @@ load_desktop_spec() {
       DM=sddm
       DE_REQUIRED=(kde-plasma/plasma-meta gui-apps/sddm)
       DE_OPTIONAL=(kde-plasma/kdesu-gui kde-apps/konsole kde-apps/dolphin kde-apps/kwrite
-        www-client/firefox-bin sys-block/partitionmanager)
+        sys-block/partitionmanager)
       ;;
     gnome)
       DM=gdm
       DE_REQUIRED=(gnome-base/gnome-light gnome-base/gdm)
-      DE_OPTIONAL=(x11-terms/gnome-terminal app-editors/gedit www-client/firefox-bin
+      DE_OPTIONAL=(x11-terms/gnome-terminal app-editors/gedit
         sys-apps/gnome-disk-utility gnome-extra/gnome-tweaks gnome-extra/gnome-system-monitor
         gnome-extra/gnome-calculator app-arch/file-roller media-sound/gnome-music media-gfx/eog
         gnome-extra/gnome-weather gnome-extra/gnome-calendar gnome-extra/gnome-clocks
@@ -2034,7 +2507,7 @@ load_desktop_spec() {
     xfce)
       DM=lightdm
       DE_REQUIRED=(xfce-base/xfce4-meta x11-misc/lightdm x11-misc/lightdm-gtk-greeter)
-      DE_OPTIONAL=(x11-terms/xfce4-terminal app-editors/mousepad www-client/firefox-bin
+      DE_OPTIONAL=(x11-terms/xfce4-terminal app-editors/mousepad
         sys-block/gparted xfce-extra/xfce4-pulseaudio-plugin xfce-extra/xfce4-notifyd
         xfce-extra/xfce4-screenshooter xfce-extra/thunar-archive-plugin
         xfce-extra/xfce4-battery-plugin xfce-extra/xfce4-whiskermenu-plugin
@@ -2060,6 +2533,15 @@ load_desktop_spec() {
   esac
   DE_OPTIONAL+=(app-misc/fastfetch sys-process/htop)
   if [[ ${CFG[FILESYSTEM]} == btrfs ]]; then DE_OPTIONAL+=(sys-fs/btrfsmaintenance); fi
+  # Bluetooth: BlueZ and the desktop's Bluetooth settings
+  if [[ ${CFG[BLUETOOTH]} == yes ]]; then
+    DE_REQUIRED+=(net-wireless/bluez)
+    case ${CFG[DESKTOP]} in
+      kde) DE_OPTIONAL+=(kde-plasma/bluedevil) ;;
+      gnome) DE_OPTIONAL+=(net-wireless/gnome-bluetooth) ;;
+      xfce) DE_OPTIONAL+=(net-wireless/blueman) ;;
+    esac
+  fi
   # Swap on zram: zram-generator (as on Fedora and Arch) or the OpenRC service zram-init
   if swap_has_zram; then
     if [[ ${CFG[INIT]} == systemd ]]; then DE_REQUIRED+=(sys-apps/zram-generator); else DE_REQUIRED+=(sys-block/zram-init); fi
@@ -2112,26 +2594,54 @@ video_cards() {
   esac
 }
 
+# A plan line naming the repositories the ticked apps add
+apps_plan_repos() {
+  local id repo
+  local -a ids=() repos=()
+  read -ra ids <<<"${CFG[APPS]}"
+  for id in "${ids[@]}"; do
+    repo=$(app_field "$id" 4 || true)
+    if [[ -n $repo && $repo != gentoo && " ${repos[*]} " != *" $repo "* ]]; then repos+=("$repo"); fi
+  done
+  if ((${#repos[@]})); then
+    printf '  %-15s %s\n' "" "(adds the repositories: ${repos[*]})"
+  fi
+}
+
+# The partitions the installation creates, one "PARTITION|SIZE|SHORT|LONG"
+# line each: SHORT for the settings screen, LONG for the plan.
+disk_layout() {
+  local disk=${CFG[DISK]} n=1 swap bytes=0 rest root
+  swap=$(swap_partition_gib)
+  if [[ -b $disk ]]; then bytes=$(lsblk -dnbo SIZE "$disk" 2>/dev/null || echo 0); fi
+  rest=$((bytes / 1048576 - 1 - swap * 1024)) # MiB; partitions start at 1 MiB
+  if [[ ${CFG[BOOT_MODE]} == uefi ]]; then
+    printf '%s|1 GiB|EFI, /boot|EFI system partition (FAT32), mounted on /boot\n' "$(part_path "$disk" 1)"
+    n=2 rest=$((rest - 1024))
+  fi
+  if ((swap > 0)); then
+    printf '%s|%s GiB|swap|swap\n' "$(part_path "$disk" "$n")" "$swap"
+    n=$((n + 1))
+  fi
+  root="ext4, /|root, ext4"
+  if [[ ${CFG[FILESYSTEM]} == btrfs ]]; then root="Btrfs, /|root, Btrfs with subvolumes"; fi
+  if ((rest >= 1024)); then
+    printf '%s|%s GiB|%s\n' "$(part_path "$disk" "$n")" $((rest / 1024)) "$root"
+  else
+    printf '%s|rest|%s\n' "$(part_path "$disk" "$n")" "$root"
+  fi
+}
+
 show_plan() {
-  local disk=${CFG[DISK]} n=1 swap notes zram
+  local disk=${CFG[DISK]} swap notes zram part size what
   swap=$(swap_partition_gib)
   load_desktop_spec
   section "Installation plan"
   printf '  %-15s %s (%s)\n' "Disk" "$disk" "$(disk_summary "$disk")"
   printf '  %-15s %sALL DATA ON %s WILL BE ERASED%s\n' "" "$C_RED" "$disk" "$C_RESET"
-  if [[ ${CFG[BOOT_MODE]} == uefi ]]; then
-    printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" 1)" "1 GiB" "EFI system partition (FAT32), mounted on /boot"
-    n=2
-  fi
-  if ((swap > 0)); then
-    printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "$swap GiB" "swap"
-    n=$((n + 1))
-  fi
-  if [[ ${CFG[FILESYSTEM]} == btrfs ]]; then
-    printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "rest" "root, Btrfs with subvolumes"
-  else
-    printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "rest" "root, ext4"
-  fi
+  while IFS='|' read -r part size _ what; do
+    printf '  %-15s %-18s %-9s %s\n' "" "$part" "$size" "$what"
+  done < <(disk_layout)
   case ${CFG[SWAP]} in
     zram) zram="zram: compressed swap in RAM, as large as the RAM (at most 8 GiB)" ;;
     partition) zram="the $swap GiB swap partition" ;;
@@ -2142,9 +2652,11 @@ show_plan() {
     "Packages" "$(menu_value BINPKG)" "Profile" "$(target_profile)" \
     "Boot loader" "GRUB (${CFG[BOOT_MODE]^^})" "Kernel" "gentoo-kernel-bin" \
     "Graphics" "${CFG[GPU]}" "Host name" "${CFG[HOSTNAME]}" "Network" "$(net_plan)" \
+    "Bluetooth" "${CFG[BLUETOOTH]}" "Apps" "$(apps_text)" \
     "User" "${CFG[USERNAME]} (sudo)" \
     "Time zone" "${CFG[TIMEZONE]}" "Keyboard" "${CFG[KEYMAP]}" "Locale" "${CFG[LOCALE]}" \
     "Extra packages" "${CFG[EXTRA_PACKAGES]:-(none)}"
+  apps_plan_repos
   notes=$(config_notes)
   if [[ -n $notes ]]; then
     echo
@@ -2234,6 +2746,7 @@ start_logging() {
   LOG_FILE=/var/log/gentooinstall.log
   if ! { mkdir -p /var/log && touch "$LOG_FILE"; } 2>/dev/null; then LOG_FILE=/tmp/gentooinstall.log; fi
   LOG_START=$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)
+  INSTALL_START=$(date +%s)
   if [[ $UI == tui ]]; then
     # The progress screen follows the log, so everything goes only there
     exec > >(strip_escapes >>"$LOG_FILE") 2>&1
@@ -2250,6 +2763,7 @@ release_disk() {
   local disk=${CFG[DISK]} name mp
   if mountpoint -q "$TARGET"; then
     info "Unmounting $TARGET (left over from an earlier attempt)"
+    stop_chroot_processes
     umount -R "$TARGET" 2>/dev/null || umount -Rl "$TARGET"
   fi
   while read -r name mp; do
@@ -2388,8 +2902,8 @@ record_layout() {
 }
 
 load_state() { # load_state PREFIX
-  CFG[SWAP]="" CFG[NETWORK]="" CFG[NET_COPY]="" # installations started by older versions
   read_kv "$1$STATE_DIR/install.conf" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"
+  legacy_settings "${READ_KEYS[@]}" # installations started by older versions
   read_kv "$1$STATE_DIR/layout.conf" LAYOUT "${LAYOUT_KEYS[@]}"
   normalize_config
 }
@@ -2397,7 +2911,7 @@ load_state() { # load_state PREFIX
 # Each step's heading in the log, which the progress screen follows, and its
 # short name on that screen.
 readonly -a PROGRESS_KEYS=(partition filesystems mount stage3 chroot settings sync portage
-  fstab bootloader kernel grubcfg world desktop extras services users verify finish)
+  fstab bootloader kernel grubcfg world desktop extras apps services users verify finish)
 
 step_title() {
   case $1 in
@@ -2416,6 +2930,7 @@ step_title() {
     world) echo "Updating the base system (@world)" ;;
     desktop) echo "Installing $DE_NAME" ;;
     extras) echo "Installing extra packages" ;;
+    apps) echo "Installing apps" ;;
     services) echo "Enabling services" ;;
     users) echo "Creating the user and setting passwords" ;;
     verify) echo "Checking the installed system" ;;
@@ -2440,6 +2955,7 @@ step_label() {
     world) echo "Update @world" ;;
     desktop) echo "$DE_NAME" ;;
     extras) echo "Extra packages" ;;
+    apps) echo "Apps" ;;
     services) echo "Services" ;;
     users) echo "User and passwords" ;;
     verify) echo "Final checks" ;;
@@ -2449,15 +2965,29 @@ step_label() {
 
 # step NAME FUNCTION - runs FUNCTION unless an earlier run finished it
 step() {
-  local name=$1 fn=$2
+  local name=$1 fn=$2 start
   local marker=$ROOT_PREFIX$STATE_DIR/done/$name
   section "$(step_title "$name")"
   if [[ -e $marker ]]; then
     info "Already done in an earlier run, skipping."
     return 0
   fi
+  start=$SECONDS
   "$fn"
+  # How long each step took, for the summary at the end
+  printf '%s %s\n' "$name" $((SECONDS - start)) >>"$ROOT_PREFIX$STATE_DIR/times"
   touch "$marker"
+}
+
+# The slowest steps of this installation, "KDE Plasma 18m 10s, Kernel 4m 35s"
+slowest_steps() {
+  local file=$TARGET$STATE_DIR/times name secs out=""
+  if [[ ! -s $file ]]; then return 0; fi
+  while read -r name secs; do
+    if ((secs < 60)); then continue; fi
+    out+="${out:+, }$(step_label "$name") $(elapsed_text "$secs")"
+  done < <(sort -k2,2nr "$file" | head -n 3)
+  printf '%s' "$out"
 }
 
 import_gentoo_keys() { # import_gentoo_keys GNUPGHOME
@@ -2585,17 +3115,43 @@ prepare_chroot() {
 }
 
 run_chroot() {
+  local rc=0
   section "Continuing inside the new system"
-  if ! chroot "$TARGET" /usr/bin/env -i HOME=/root TERM="${TERM:-linux}" GI_COLOR="$GI_COLOR" \
+  chroot "$TARGET" /usr/bin/env -i HOME=/root TERM="${TERM:-linux}" GI_COLOR="$GI_COLOR" \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    /bin/bash "$STATE_DIR/gentooinstall.sh" --in-chroot; then
-    die "The installation stopped inside the new system (the reason is shown above)."
-  fi
+    /bin/bash "$STATE_DIR/gentooinstall.sh" --in-chroot || rc=$?
+  stop_chroot_processes
+  if ((rc)); then die "The installation stopped inside the new system (the reason is shown above)."; fi
+}
+
+# Programs started inside the new system that keep running (gpg-agent, which
+# getuto starts) hold it busy, and a busy file system cannot be unmounted.
+stop_chroot_processes() {
+  local p root signal
+  local -a pids
+  for signal in TERM KILL; do
+    pids=()
+    for p in /proc/[0-9]*; do
+      root=$(readlink "$p/root" 2>/dev/null) || continue
+      if [[ $root == "$TARGET" || $root == "$TARGET"/* ]]; then pids+=("${p#/proc/}"); fi
+    done
+    if ((${#pids[@]} == 0)); then return 0; fi
+    kill -s "$signal" "${pids[@]}" 2>/dev/null || true
+    sleep 1
+  done
 }
 
 unmount_target() {
+  stop_chroot_processes
   sync
-  umount -R "$TARGET" 2>/dev/null || umount -Rl "$TARGET"
+  if ! umount -R "$TARGET" 2>/dev/null; then
+    sleep 2
+    if ! umount -R "$TARGET"; then
+      # Everything was written by sync above; this only detaches it
+      info "$TARGET is still in use, so it is detached lazily." >&2
+      umount -Rl "$TARGET"
+    fi
+  fi
   if [[ -n ${LAYOUT[PART_SWAP]} ]]; then swapoff "${LAYOUT[PART_SWAP]}" 2>/dev/null || true; fi
 }
 
@@ -2633,9 +3189,11 @@ finish_install() {
 }
 
 finish_summary() {
-  local elapsed=""
+  local elapsed="" slowest
   if ((INSTALL_START)); then elapsed=" in $(elapsed_text $(($(date +%s) - INSTALL_START)))"; fi
   printf 'Gentoo is installed%s: %s on %s, on %s.\n' "$elapsed" "$DE_NAME" "$(menu_value INIT)" "${CFG[DISK]}"
+  slowest=$(slowest_steps)
+  if [[ -n $slowest ]]; then printf 'Slowest steps: %s.\n' "$slowest"; fi
   printf 'Log in as %s. The log of this installation is in /var/log/gentooinstall.log.\n' "${CFG[USERNAME]}"
 }
 
@@ -2935,11 +3493,17 @@ EOF
   case ${CFG[DESKTOP]} in
     kde)
       cat >"$dir/package.use/kde" <<'EOF'
+dev-qt/qtbase sql sqlite
+EOF
+      # Without KWallet when compiling; the binary packages are built with it,
+      # and turning it off would compile KIO
+      if [[ ${CFG[BINPKG]} == no ]]; then
+        cat >>"$dir/package.use/kde" <<'EOF'
 kde-frameworks/kio -kwallet
 kde-frameworks/kwallet-runtime -keyring -legacy-kwallet
 kde-frameworks/kwallet -keyring -legacy-kwallet
-dev-qt/qtbase sql sqlite
 EOF
+      fi
       # Only on OpenRC: on systemd these would fight the profile and force Qt
       # to be compiled instead of using the binary packages
       if [[ ${CFG[INIT]} == openrc ]]; then
@@ -2954,7 +3518,6 @@ EOF
     gnome)
       cat >"$dir/package.use/gnome" <<'EOF'
 gnome-base/gnome -games -extras
-gnome-base/gnome-shell -bluetooth
 gnome-base/gdm wayland
 gnome-base/nautilus previewer sendto
 EOF
@@ -2966,7 +3529,25 @@ xfce-base/thunar udisks
 x11-misc/lightdm -qt5 gtk
 EOF
       ;;
+    console)
+      # The binary package host builds systemd packages only for desktops;
+      # these flags match those builds, so the packages are not compiled
+      if [[ ${CFG[INIT]} == systemd && ${CFG[BINPKG]} == yes ]]; then
+        cat >"$dir/package.use/console" <<'EOF'
+sys-apps/dbus X
+net-misc/modemmanager policykit
+net-misc/networkmanager policykit
+net-libs/nghttp2 xml
+EOF
+      fi
+      ;;
   esac
+  if [[ ${CFG[BINPKG]} == no ]]; then
+    # Compiled packages use this processor's instructions (binary packages
+    # are built for many processors, and other flags would make Portage
+    # compile them instead)
+    printf '*/* CPU_FLAGS_X86: %s\n' "$(cpu_flags_x86)" >"$dir/package.use/00cpu-flags"
+  fi
   if [[ ${CFG[BINPKG]} == no && ${CFG[DESKTOP]} != console ]]; then
     # Build-time dependency cycles only matter when compiling
     cat >"$dir/package.use/dep-cycles" <<'EOF'
@@ -3143,6 +3724,98 @@ chroot_extras() {
   emerge_opt "${extra[@]}"
 }
 
+# Portage settings for the ticked apps: testing keywords where needed, the
+# overlays masked except for the chosen packages, a GUI for Transmission
+write_app_files() {
+  local id repo pkg dir=/etc/portage
+  local -a ids=() keywords=() unmask=() masked=()
+  read -ra ids <<<"${CFG[APPS]}"
+  for id in "${ids[@]}"; do
+    repo=$(app_field "$id" 4)
+    read -ra keywords <<<"$(app_field "$id" 6)"
+    for pkg in "${keywords[@]}"; do echo "$pkg ~amd64"; done >>"$dir/package.accept_keywords/gentooinstall-apps"
+    if [[ " ${MASKED_REPOS[*]} " == *" $repo "* ]]; then
+      if [[ " ${masked[*]} " != *" $repo "* ]]; then
+        masked+=("$repo")
+        echo "*/*::$repo" >>"$dir/package.mask/gentooinstall-overlays"
+      fi
+      read -ra unmask <<<"$(app_field "$id" 7)"
+      for pkg in "${unmask[@]}"; do echo "$pkg::$repo"; done >>"$dir/package.unmask/gentooinstall-overlays"
+    fi
+    if [[ ${CFG[BINPKG]} == yes ]]; then
+      # Prebuilt apps such as Claude Code require processor features
+      printf '%s CPU_FLAGS_X86: %s\n' "$(app_field "$id" 3)" "$(cpu_flags_x86)" >>"$dir/package.use/gentooinstall-apps"
+    fi
+    if [[ $id == transmission ]]; then
+      if [[ ${CFG[DESKTOP]} == kde ]]; then
+        echo "net-p2p/transmission qt6" >>"$dir/package.use/gentooinstall-apps"
+      else
+        echo "net-p2p/transmission gtk" >>"$dir/package.use/gentooinstall-apps"
+      fi
+    fi
+  done
+}
+
+chroot_apps() {
+  local id repo dir=/etc/portage
+  local -a ids=() atoms=() repos=() failed=()
+  read -ra ids <<<"${CFG[APPS]}"
+  if ((${#ids[@]} == 0)); then
+    info "None chosen."
+    return 0
+  fi
+  mkdir -p "$dir/package.mask" "$dir/package.unmask" "$dir/package.use" "$dir/package.accept_keywords"
+  rm -f "$dir/package.accept_keywords/gentooinstall-apps" "$dir/package.mask/gentooinstall-overlays" \
+    "$dir/package.unmask/gentooinstall-overlays" "$dir/package.use/gentooinstall-apps"
+  write_app_files
+
+  for id in "${ids[@]}"; do
+    repo=$(app_field "$id" 4)
+    if [[ $repo != gentoo && " ${repos[*]} " != *" $repo "* ]]; then repos+=("$repo"); fi
+  done
+  if ((${#repos[@]})); then
+    emerge_req app-eselect/eselect-repository dev-vcs/git
+    for repo in "${repos[@]}"; do
+      if ! grep -qs "^\[$repo\]" /etc/portage/repos.conf/eselect-repo.conf; then
+        if ! eselect repository enable "$repo"; then
+          warn "Could not add the $repo repository; its apps are not installed."
+          failed+=("$repo")
+          continue
+        fi
+      fi
+      info "Downloading the $repo repository"
+      if ! retry 3 emaint sync -r "$repo"; then
+        warn "Could not download the $repo repository; its apps are not installed."
+        failed+=("$repo")
+      fi
+    done
+  fi
+
+  for id in "${ids[@]}"; do
+    repo=$(app_field "$id" 4)
+    if [[ " ${failed[*]} " == *" $repo "* ]]; then continue; fi
+    atoms+=("$(app_field "$id" 3)")
+  done
+  if ((${#atoms[@]})); then emerge_opt "${atoms[@]}"; fi
+  enable_app_services
+}
+
+# Services some apps need (Windscribe's privileged helper)
+enable_app_services() {
+  local id svc
+  local -a ids=()
+  read -ra ids <<<"${CFG[APPS]}"
+  for id in "${ids[@]}"; do
+    svc=$(app_field "$id" 8)
+    if [[ -z $svc ]]; then continue; fi
+    if [[ ${CFG[INIT]} == systemd && -e /usr/lib/systemd/system/$svc.service ]]; then
+      systemctl enable "$svc.service"
+    elif [[ ${CFG[INIT]} == openrc && -e /etc/init.d/$svc ]]; then
+      if [[ ! -e /etc/runlevels/default/$svc ]]; then rc-update add "$svc" default; fi
+    fi
+  done
+}
+
 openrc_enable() { # openrc_enable SERVICE RUNLEVEL
   [[ -e /etc/init.d/$1 ]] || die "The $1 service is missing (/etc/init.d/$1)."
   if [[ ! -e /etc/runlevels/$2/$1 ]]; then rc-update add "$1" "$2"; fi
@@ -3155,6 +3828,7 @@ services_openrc() {
     networkmanager) openrc_enable NetworkManager default ;;
     dhcp) openrc_enable dhcpcd default ;;
   esac
+  if [[ ${CFG[BLUETOOTH]} == yes ]]; then openrc_enable bluetooth default; fi
   if [[ ${CFG[DESKTOP]} == console ]]; then
     openrc_enable sshd default
     return 0
@@ -3181,10 +3855,15 @@ DHCP=yes
 EOF
     systemctl enable systemd-networkd.service systemd-resolved.service
   else
-    systemctl disable systemd-networkd.service systemd-networkd.socket \
-      systemd-networkd-wait-online.service >/dev/null 2>&1 || true
+    # The presets enable systemd-networkd; turn it off so it cannot fight NetworkManager
+    for unit in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service; do
+      if [[ -e /usr/lib/systemd/system/$unit ]]; then
+        systemctl disable "$unit" || warn "Could not turn off $unit."
+      fi
+    done
   fi
   if [[ ${CFG[NETWORK]} == networkmanager ]]; then systemctl enable NetworkManager.service; fi
+  if [[ ${CFG[BLUETOOTH]} == yes ]]; then systemctl enable bluetooth.service; fi
   if [[ ${CFG[DESKTOP]} == console ]]; then
     systemctl enable sshd.service
     systemctl set-default multi-user.target
@@ -3325,12 +4004,16 @@ chroot_verify() {
     dhcp:openrc) services=(dhcpcd) ;;
     dhcp:systemd) services=(systemd-networkd) ;;
   esac
+  if [[ ${CFG[BLUETOOTH]} == yes ]]; then services+=(bluetooth); fi
   case ${CFG[INIT]}:${CFG[DESKTOP]} in
     *:console) services+=(sshd) ;;
     openrc:*) services+=(display-manager) ;;
     systemd:*) services+=("$DM") ;;
   esac
   for svc in "${services[@]}"; do verify "$svc starts at boot" service_enabled "$svc"; done
+  if [[ ${CFG[INIT]} == systemd && ${CFG[NETWORK]} != dhcp ]]; then
+    verify "systemd-networkd is off" test ! -e /etc/systemd/system/multi-user.target.wants/systemd-networkd.service
+  fi
   if swap_has_zram && [[ ${CFG[INIT]} == systemd ]]; then
     verify "zram-generator is installed" portageq has_version / sys-apps/zram-generator
     verify "Swap on zram is configured" grep -q '^\[zram0\]' /etc/systemd/zram-generator.conf
@@ -3369,6 +4052,7 @@ chroot_main() {
   step world chroot_world
   step desktop chroot_desktop
   step extras chroot_extras
+  step apps chroot_apps
   step services chroot_services
   step users chroot_users
   chroot_finalize
@@ -3458,11 +4142,17 @@ main() {
   if ((OPT_PLAIN == 0)) && tui_possible; then UI=tui; fi
   set_defaults
   if [[ -n $OPT_CONFIG ]]; then
-    # Worked out by normalize_config when the file is older than these settings
-    CFG[SWAP]="" CFG[NETWORK]="" CFG[NET_COPY]=""
     read_kv "$OPT_CONFIG" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"
+    # A complete file (every saved file has HOSTNAME) from an older version
+    if [[ " ${READ_KEYS[*]} " == *" HOSTNAME "* ]]; then legacy_settings "${READ_KEYS[@]}"; fi
   fi
   if [[ -n $OPT_DESKTOP ]]; then CFG[DESKTOP]=$OPT_DESKTOP; fi
+  # Console installs get no desktop apps (--desktop console wins over a settings
+  # file's apps) and no Bluetooth unless the file asked for it
+  if [[ ${CFG[DESKTOP]} == console ]]; then
+    if [[ -n $OPT_DESKTOP || " ${READ_KEYS[*]} " != *" APPS "* ]]; then apps_drop_desktop_only; fi
+    if [[ " ${READ_KEYS[*]} " != *" BLUETOOTH "* ]]; then CFG[BLUETOOTH]=no; fi
+  fi
   if [[ -n $OPT_INIT ]]; then CFG[INIT]=$OPT_INIT; fi
   normalize_config
 

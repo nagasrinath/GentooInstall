@@ -24,7 +24,8 @@ jobs:
             combos: kde:yes gnome:yes xfce:yes console:yes kde:no gnome:no xfce:no
           - init: systemd
             image: gentoo/stage3:systemd
-            combos: kde:yes gnome:yes xfce:yes console:yes kde:no gnome:no xfce:no
+            # kde:yes:apps also checks every app in the catalogue and the overlay masking
+            combos: kde:yes:apps gnome:yes xfce:yes console:yes kde:no gnome:no xfce:no
     steps:
       - uses: actions/checkout@v5
       - name: Resolve every package set
@@ -40,8 +41,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { init: systemd, boot: uefi, fs: btrfs, swap: zram, network: networkmanager, copy: --copy-connections }
-          - { init: openrc, boot: bios, fs: ext4, swap: zram+partition, network: dhcp, copy: "" }
+          - { init: systemd, boot: uefi, fs: btrfs, swap: zram, network: networkmanager, copy: --copy-connections, apps: "claude-code opencode", bluetooth: "no" }
+          - { init: openrc, boot: bios, fs: ext4, swap: zram+partition, network: dhcp, copy: "", apps: "", bluetooth: "yes" }
     steps:
       - uses: actions/checkout@v5
       - name: Free disk space
@@ -55,7 +56,7 @@ jobs:
         run: >-
           sudo bash tests/install.sh --init ${{ matrix.init }} --boot ${{ matrix.boot }}
           --fs ${{ matrix.fs }} --swap ${{ matrix.swap }} --network ${{ matrix.network }} ${{ matrix.copy }}
-          --boot-test
+          --apps "${{ matrix.apps }}" --bluetooth ${{ matrix.bluetooth }} --boot-test
       - name: Keep the installation and boot logs
         if: always()
         uses: actions/upload-artifact@v4

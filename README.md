@@ -49,7 +49,8 @@ The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `G
 ## ✨ Features
 
 - **Full-screen interface** - Every setting on one screen with help next to it, arrow-key navigation, searchable lists for time zone, keyboard and locale, and checks as you type. Problems (missing password, disk too small, invalid host name, ...) are listed and block the installation until fixed. Plain bash: nothing to install on the live system.
-- **Progress screen** - Shows each step, the package being installed (for example "Package 214 of 486"), elapsed time and the end of the log. If something fails, an error screen shows the reason and how to continue.
+- **Progress screen** - Shows each step with how long it took, the package being installed (for example "Package 214 of 466"), elapsed time and the end of the log. If something fails, an error screen shows the reason and how to continue. The summary at the end names the slowest steps.
+- **Fewer compiles** - The USE flags follow the binary package host's builds, so packages are downloaded instead of compiled wherever Gentoo provides them; the nightly lists the packages that still compile.
 - **OpenRC or systemd** - Uses the matching stage3 and profile (for example `desktop/plasma/systemd`) and configures services for the chosen init system
 - **Saved settings and unattended installs** - Save the settings to a file and repeat the installation with `--config FILE --unattended`, with no questions asked
 - **Resume after a failure** - Each step is recorded on the new system; after fixing a problem, `--resume` continues where the installation stopped instead of starting over
@@ -66,6 +67,8 @@ The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `G
   - *⚠️ NVIDIA support has not been tested yet*
 - **Swap on zram** - Compressed swap in RAM by default, as on Fedora and Arch: as large as the RAM (at most 8 GiB), zstd compression, nothing on the disk. Set up with `zram-generator` on systemd and `zram-init` on OpenRC. A swap partition (for hibernation) can be chosen instead or in addition; zram is then used first.
 - **Memory-aware builds** - One build job per 2 GiB of RAM (at most one per CPU thread), so large builds don't run out of memory
+- **Bluetooth** - BlueZ, the desktop's Bluetooth settings (KDE, GNOME or Blueman on XFCE) and Bluetooth audio, on by default when the computer has an adapter.
+- **Apps** - A checklist of desktop apps, browsers and developer tools, with Firefox ticked by default. Apps come from Gentoo, Gentoo's KDE overlay, GURU and a few third-party overlays (binary packages wherever they exist); only the ticked packages are taken from the overlays. See [Apps](#-apps).
 - **Network setup** - NetworkManager by default, console installs included, so wired and Wi-Fi networks work and `nmtui` is there to change them. The connections saved on the live system (for example the Wi-Fi joined with `nmtui` for the installation, password included) are copied into the new system, readable by root only, so the network works on the first boot. Simple DHCP on wired interfaces (dhcpcd or systemd-networkd), or no network setup, can be chosen instead.
 - **User creation** - User in the `wheel` group with `sudo` (password required)
 
@@ -102,39 +105,42 @@ The settings screen shows every setting with its current value; help for the hig
 
 ```text
      Gentoo installer 0.3.0                                     Gentoo Linux, amd64
-    ┌─ Settings ─────────────────────────────────┐┌─ Desktop ──────────────────────┐
-    │   Disk            /dev/nvme0n1 (476.9 GiB) ││ KDE Plasma, GNOME and XFCE     │
-    │   Boot mode       UEFI (detected)          ││ come with a small set of       │
-    │   File system     Btrfs with subvolumes    ││ applications to build on.      │
-    │   Swap            zram (compressed RAM)    ││ Console only is a server with  │
-    │ ▶ Desktop         KDE Plasma               ││ SSH enabled.                   │
-    │   Init system     systemd                  ││                                │
-    │   Graphics        amd                      ││ Now: KDE Plasma                │
-    │   Binary packages yes, precompiled         ││                                │
-    │   Host name       gentoo-box               ││                                │
-    │   Network         NetworkManager + 1 saved ││                                │
+    ┌─ Settings ─────────────────────────────────┐┌─ Apps ─────────────────────────┐
+    │   Disk            /dev/nvme0n1 (476.9 GiB) ││ Apps to install with the       │
+    │   Boot mode       UEFI (detected)          ││ system; only Firefox is ticked │
+    │   File system     Btrfs with subvolumes    ││ by default. Apps from GURU     │
+    │   Swap            zram (compressed RAM)    ││ (Gentoo's community            │
+    │   Desktop         KDE Plasma               ││ repository) and third-party    │
+    │   Init system     systemd                  ││ overlays are marked: only the  │
+    │   Graphics        amd                      ││ ticked packages are taken from │
+    │   Binary packages yes, precompiled         ││ those overlays. An app that    │
+    │   Host name       gentoo-box               ││ cannot be installed is listed  │
+    │   Network         NetworkManager + 2 saved ││ at the end and does not stop   │
+    │   Bluetooth       yes                      ││ the installation.              │
     │   User name       alice                    ││                                │
-    │   Root password   set                      ││                                │
-    │   User password   set                      ││                                │
+    │   Root password   set                      ││ Now: Firefox, Ghostty, Kwi     │
+    │   User password   set                      ││ (KDE terminal), Claude Code    │
     │   Time zone       Asia/Kolkata             ││                                │
     │   Keyboard        us                       ││                                │
     │   Locale          en_US.UTF-8              ││                                │
+    │ ▶ Apps            Firefox, Ghostty +2 more ││                                │
     │   Extra packages  (none)                   ││                                │
-    │   Save settings                            ││                                │
-    │   Install         ready                    ││                                │
-    │   Quit                                     ││ Ready to install.              │
+    │   Install         ready                    ││ Ready to install.              │
     └────────────────────────────────────────────┘└────────────────────────────────┘
-     ↑↓ move   Enter change   i install   s save   q quit
+     ↑↓ move   Enter change   i install   s save   ? keys   q quit
 ```
+
+On the Disk row, the help shows the partitions the disk will get (for example `nvme0n1p1 1 GiB EFI, /boot` and `nvme0n1p2 475 GiB Btrfs, /`).
 
 | Key | Action |
 |-----|--------|
-| `↑` `↓` (or `j` `k`) | Move |
+| `↑` `↓` (or `j` `k`), `Home` `End` | Move |
 | `Enter` | Change the highlighted setting; in lists, choose |
 | typing | Search long lists (time zone, keyboard, locale) |
 | `Esc` | Cancel a change (or clear the search) |
 | `i` | Install: shows the plan, then asks you to type the disk name |
 | `s` | Save the settings to a file |
+| `?` | List the keys |
 | `q` | Quit without changing anything |
 
 On terminals smaller than 80x24, without a terminal, or with `--plain`, the installer asks line by line instead (better with screen readers).
@@ -153,33 +159,35 @@ On terminals smaller than 80x24, without a terminal, or with `--plain`, the inst
 | Network | NetworkManager, with the live system's saved connections when it has any; or simple DHCP on wired interfaces, or none |
 | Time zone | from the live system, otherwise `UTC` |
 | Keyboard, locale | `us`, `en_US.UTF-8` |
+| Bluetooth | on when the computer has a Bluetooth adapter |
+| Apps | Firefox ticked; see [Apps](#-apps) for the others |
 | Extra packages | none (any packages to add, for example `app-editors/vim`) |
 
 Before the disk is erased, the installer shows the full plan and asks you to type the disk name. During the installation the progress screen shows how far it has got:
 
 ```text
-     Installing KDE Plasma (systemd) on /dev/nvme0n1         step 14 of 19   0m 02s
-    ┌─ Steps ────────────────────┐┌─ Now ──────────────────────────────────────────┐
-    │ ✔ Partition the disk       ││ Installing KDE Plasma                          │
-    │ ✔ Create file systems      ││                                                │
-    │ ✔ Mount                    ││ Package 214 of 486                             │
-    │ ✔ Stage3 archive           ││ ███████████████░░░░░░░░░░░░░░░░░░░░░ 43%       │
-    │ ✔ Prepare the chroot       ││ kde-plasma/kwin-6.7.6-r1                       │
-    │ ✔ System settings          │└────────────────────────────────────────────────┘
-    │ ✔ Package repository       │┌─ Log ──────────────────────────────────────────┐
-    │ ✔ Portage profile          ││ ==> Profile and Portage settings               │
-    │ ✔ fstab                    ││ ==> Writing /etc/fstab                         │
-    │ ✔ Boot loader              ││ ==> Installing the GRUB boot loader            │
-    │ ✔ Kernel                   ││ ==> Installing the kernel, firmware and initr… │
-    │ ✔ Boot menu                ││ ==> Writing the GRUB menu                      │
-    │ ✔ Update @world            ││ ==> Updating the base system (@world)          │
-    │ ● KDE Plasma               ││ ==> Installing KDE Plasma                      │
-    │ ○ Extra packages           ││   -> emerge x11-base/xorg-server app-admin/su… │
-    │ ○ Services                 ││ >>> Emerging binary (213 of 486) kde-plasma/k… │
-    │ ○ User and passwords       ││ >>> Installing (213 of 486) kde-plasma/kscree… │
-    │ ○ Final checks             ││ >>> Completed (213 of 486) kde-plasma/kscreen… │
-    │ ○ Finish                   ││ >>> Emerging binary (214 of 486) kde-plasma/k… │
-    └────────────────────────────┘└────────────────────────────────────────────────┘
+     Installing KDE Plasma (systemd) on /dev/nvme0n1        step 14 of 20   24m 22s
+    ┌─ Steps ──────────────────────┐┌─ Now ────────────────────────────────────────┐
+    │ ✔ Partition the disk      1s ││ Installing KDE Plasma                        │
+    │ ✔ Create file systems     2s ││                                              │
+    │ ✔ Mount                   0s ││ Package 215 of 466                           │
+    │ ✔ Stage3 archive         41s ││ ███████████████░░░░░░░░░░░░░░░░░░░ 44%       │
+    │ ✔ Prepare the chroot      3s ││ kde-plasma/powerdevil-6.6.4                  │
+    │ ✔ System settings         6s │└──────────────────────────────────────────────┘
+    │ ✔ Package repository     38s │┌─ Log ────────────────────────────────────────┐
+    │ ✔ Portage profile         2s ││ ==> Updating the base system (@world)        │
+    │ ✔ fstab                   0s ││ ==> Installing KDE Plasma                    │
+    │ ✔ Boot loader            17s ││   -> emerge kde-plasma/plasma-meta gui-apps… │
+    │ ✔ Kernel               2m32s ││ >>> Emerging binary (212 of 466) kde-plasma… │
+    │ ✔ Boot menu               1s ││ >>> Emerging binary (213 of 466) kde-plasma… │
+    │ ✔ Update @world        3m16s ││ >>> Installing (211 of 466) kde-plasma/libk… │
+    │ ● KDE Plasma           5m12s ││ >>> Completed (211 of 466) kde-plasma/libks… │
+    │ ○ Extra packages             ││ >>> Emerging binary (214 of 466) kde-plasma… │
+    │ ○ Apps                       ││ >>> Installing (210 of 466) kde-frameworks/… │
+    │ ○ Services                   ││ >>> Completed (210 of 466) kde-frameworks/k… │
+    │ ○ User and passwords         ││ >>> Emerging binary (215 of 466) kde-plasma… │
+    │ ○ Final checks               ││ >>> Installing (212 of 466) kde-plasma/kscr… │
+    └──────────────────────────────┘└──────────────────────────────────────────────┘
     
      Log: /var/log/gentooinstall.log   Ctrl-C stops; --resume continues
 ```
@@ -245,7 +253,7 @@ Finished steps are skipped. This also works after restarting the live system: th
 - Konsole (terminal)
 - Dolphin (file manager)
 - KWrite (text editor)
-- Firefox
+- Firefox (ticked in Apps by default)
 - Partition Manager
 - fastfetch
 - htop
@@ -255,7 +263,7 @@ Finished steps are skipped. This also works after restarting the live system: th
 - XFCE Terminal
 - Thunar (file manager)
 - Mousepad (text editor)
-- Firefox
+- Firefox (ticked in Apps by default)
 - GParted
 - Various XFCE plugins (pulseaudio, battery, whiskermenu, etc.)
 - fastfetch
@@ -266,7 +274,7 @@ Finished steps are skipped. This also works after restarting the live system: th
 - GNOME Terminal
 - Nautilus (file manager)
 - gedit (text editor)
-- Firefox
+- Firefox (ticked in Apps by default)
 - GNOME Disk Utility
 - Various GNOME apps (Calendar, Weather, Calculator, etc.)
 - fastfetch
@@ -282,6 +290,39 @@ Finished steps are skipped. This also works after restarting the live system: th
 - htop
 
 All desktops also get sudo and Xorg, and NetworkManager unless another network choice is made.
+
+## 📦 Apps
+
+Tick these in the Apps setting, or list them in a settings file as `APPS='id id ...'`. [`examples/my-apps.conf`](examples/my-apps.conf) has all of them ticked plus Bluetooth: `bash gentooinstall.sh --config examples/my-apps.conf` opens the menu with that list, everything else at its defaults.
+
+| App | `APPS` id | Package | Comes from |
+|-----|-----------|---------|------------|
+| Firefox (ticked by default) | `firefox` | `www-client/firefox-bin` | Gentoo |
+| Google Chrome | `chrome` | `www-client/google-chrome` | Gentoo |
+| Brave Origin | `brave-origin` | `www-client/brave-origin-bin` | third-party overlay `Miezhiko` |
+| Ladybird | `ladybird` | `www-client/ladybird-bin` | third-party overlay `bentoo` |
+| Ghostty | `ghostty` | `gui-terms/ghostty` | Gentoo (compiled) |
+| Kwi (KDE's new terminal) | `kwi` | `gui-terms/kwi` | Gentoo's KDE overlay `kde` (compiled) |
+| Claude Code | `claude-code` | `dev-util/claude-code` | Gentoo |
+| opencode | `opencode` | `dev-util/opencode-bin` | GURU |
+| Grok | `grok` | `app-misc/grok-bot-bin` | third-party overlay `bentoo` |
+| Obsidian | `obsidian` | `app-office/obsidian` | GURU |
+| 1Password | `1password` | `gui-apps/1password` | GURU |
+| Telegram | `telegram` | `net-im/telegram-desktop-bin` | Gentoo |
+| Discord | `discord` | `net-im/discord` | Gentoo |
+| Spotify | `spotify` | `media-sound/spotify` | Gentoo |
+| Transmission | `transmission` | `net-p2p/transmission` (Qt on KDE, GTK otherwise) | Gentoo (compiled) |
+| OBS Studio | `obs` | `media-video/obs-studio` | Gentoo |
+| Windscribe | `windscribe` | `net-vpn/windscribe-bin` (its `windscribe-helper` service is enabled) | third-party overlay `vitaly-zdanevich-overlay` |
+
+Only Claude Code and opencode can go on a console install; the others need a desktop.
+
+How the repositories are handled:
+- A repository is added (with `eselect repository`) only when one of its apps is ticked.
+- **GURU** is Gentoo's official community repository: less reviewed than Gentoo itself, and its packages here are testing (`~amd64`) versions.
+- **Third-party overlays** (`Miezhiko`, `bentoo`, `vitaly-zdanevich-overlay`) are maintained by individuals and not reviewed by Gentoo. They, and Gentoo's KDE overlay (which carries newer KDE than Gentoo's stable one), are masked except for the ticked packages, so they never replace Gentoo's own packages: see `/etc/portage/package.mask/gentooinstall-overlays` and `package.unmask/gentooinstall-overlays` in the new system.
+- Testing keywords are accepted only for the ticked apps that need them (`/etc/portage/package.accept_keywords/gentooinstall-apps`).
+- An app that cannot be installed does not stop the installation; it is listed at the end. The nightly CI checks that every app still resolves from its repository and that the masked overlays replace nothing else.
 
 ## ⚙️ Configuration Details
 
@@ -326,7 +367,7 @@ With **precompiled packages**, Portage only uses a binary when its USE flags mat
 | GNOME | `-qt6` |
 | Console | `-dbus -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` (plus `-systemd` on OpenRC) |
 
-`VIDEO_CARDS` and `INPUT_DEVICES` are also left at the profile defaults (which cover AMD, Intel and Nouveau), and the `~amd64` (testing) keywords for KDE/GNOME/XFCE are skipped because the binary host only provides stable packages.
+The binary host builds systemd packages only for desktops, so console installs on systemd also set `sys-apps/dbus X`, `net-misc/modemmanager policykit`, `net-misc/networkmanager policykit` and `net-libs/nghttp2 xml`, which match those builds. KDE keeps KWallet as the binary packages have it (when compiling, KIO and KWallet are built without it, as before). `VIDEO_CARDS` and `INPUT_DEVICES` are also left at the profile defaults (which cover AMD, Intel and Nouveau), and the `~amd64` (testing) keywords for KDE/GNOME/XFCE are skipped because the binary host only provides stable packages.
 
 When **compiling from source**, these flags are used, plus `elogind -systemd` (OpenRC) or `systemd -elogind` (systemd):
 
@@ -337,7 +378,7 @@ When **compiling from source**, these flags are used, plus `elogind -systemd` (O
 | GNOME | `X wayland gnome gtk gtk3 introspection pulseaudio udev dbus policykit bluetooth networkmanager opengl vulkan -kde -plasma -qt5 -qt6 -xfce -sysprof` |
 | Console | `-dbus -X -wayland -gtk -qt -pulseaudio -alsa -gdk -opengl` |
 
-`VIDEO_CARDS` is set from the graphics choice (`amdgpu radeonsi radeon`, `intel` or `nvidia`).
+`VIDEO_CARDS` is set from the graphics choice (`amdgpu radeonsi radeon`, `intel` or `nvidia`), and `CPU_FLAGS_X86` from the processor (as `cpuid2cpuflags` would).
 
 ## 🔧 Post-Installation
 

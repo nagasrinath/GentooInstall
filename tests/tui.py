@@ -86,6 +86,9 @@ class Session:
                         self.c = int(parts[1]) - 1 if len(parts) > 1 and parts[1] else 0
                     elif cmd == "J" and params == "2":
                         self.grid = [[" "] * self.cols for _ in range(self.rows)]
+                    elif cmd == "K" and params in ("", "0") and 0 <= self.r < self.rows:
+                        for col in range(max(self.c, 0), self.cols):
+                            self.grid[self.r][col] = " "
                     i = m.end()
                 elif re.fullmatch(r"\x1b(\[[?0-9;]*)?", data[i:]):
                     self.pending = data[i:]  # the rest arrives with the next read
@@ -179,6 +182,13 @@ def guided_dry_run():
         s.send(DOWN, 0.15)
     s.send(ENTER)
     check("disk chosen", s.wait_re(r"Disk\s+" + re.escape(DISK)), s.screen())
+    check("the partitions to be created are shown",
+          s.wait_for("New partitions:") and s.wait_re(re.escape(os.path.basename(DISK)) + r"p1\s+\d+ GiB\s+ext4, /"),
+          s.screen())
+    s.send("?")
+    check("? lists the keys", s.wait_for("Home and End"), s.screen())
+    s.send(ENTER)
+    check("the keys dialog closes", s.wait_for("New partitions:") and "Home and End" not in s.screen(), s.screen())
     check("swap on zram by default", s.wait_re(r"Swap\s+zram \(compressed RAM\)"), s.screen())
 
     for _ in range(3):
@@ -234,6 +244,13 @@ def guided_dry_run():
     check("NetworkManager with the live connections chosen again", s.wait_re(r"Network\s+NetworkManager \+ 2 saved"), s.screen())
 
     s.send(DOWN)
+    s.send(ENTER)  # Bluetooth (the test machine has no adapter, so it starts off)
+    check("bluetooth picker opens", s.wait_for("Yes, set up Bluetooth"), s.screen())
+    s.send(HOME)
+    s.send(ENTER)
+    check("bluetooth turned on", s.wait_re(r"Bluetooth\s+yes"), s.screen())
+
+    s.send(DOWN)
     s.send(ENTER)  # User name
     s.type("alice")
     s.send(ENTER)
@@ -276,12 +293,32 @@ def guided_dry_run():
     s.send(ESC, 0.4)
     check("Esc clears the search, then cancels and keeps the value", s.wait_re(r"Time zone\s+Europe/Berlin"), s.screen())
 
+    for _ in range(3):
+        s.send(DOWN, 0.15)
+    s.send(ENTER)  # Apps: Firefox is ticked, tick Ghostty through the search
+    check("apps checklist opens with Firefox ticked", s.wait_for("[x] Firefox"), s.screen())
+    check("apps from overlays are marked", s.wait_for("third-party overlay Miezhiko"), s.screen())
+    s.type("ghost")
+    s.send(" ")
+    check("space ticks an app", s.wait_for("[x] Ghostty"), s.screen())
+    s.send(CTRL_U)
+    s.type("kwi")
+    s.send(" ")
+    check("a second app ticked", s.wait_for("[x] Kwi"), s.screen())
+    s.send(CTRL_U)
+    s.send(ENTER)
+    check("apps chosen, the row says how many more", s.wait_re(r"Apps\s+Firefox, Ghostty \+1 more"), s.screen())
+
     check("ready to install once everything is set", s.wait_for("Ready to install"), s.screen())
     s.send("i")
     check("plan screen appears", s.wait_for("Installation plan"), s.screen())
     screen = s.screen()
-    check("plan shows the choices", "GNOME" in screen and "desktop/gnome/systemd" in screen and "Europe/Berlin" in screen, screen)
+    check("plan shows the choices", "GNOME" in screen and "desktop/gnome/systemd" in screen, screen)
     check("plan says it is a dry run", "Dry run:" in screen, screen)
+    check("plan says there is more below", "(more below)" in screen, screen)
+    for _ in range(8):
+        s.send(DOWN, 0.15)
+    check("plan scrolls to the rest", s.wait_for("Europe/Berlin") and s.wait_for("Firefox, Ghostty"), s.screen())
     s.send(ENTER)
     rc = s.wait_exit()
     check("dry run exits 0", rc == 0, s.raw[-2000:])
@@ -295,6 +332,7 @@ def guided_dry_run():
           (v.get("HOSTNAME"), v.get("USERNAME"), v.get("TIMEZONE"), v.get("KEYMAP")) == ("gitest", "alice", "Europe/Berlin", "us"), str(v))
     check("saved: swap", (v.get("SWAP"), v.get("SWAP_GB")) == ("zram+partition", "4"), str(v))
     check("saved: network", (v.get("NETWORK"), v.get("NET_COPY")) == ("networkmanager", "yes"), str(v))
+    check("saved: bluetooth and apps", (v.get("BLUETOOTH"), v.get("APPS")) == ("yes", "firefox ghostty kwi"), str(v))
     check("saved: password hashes, not passwords",
           v.get("ROOT_PASSWORD_HASH", "").startswith("$6$") and v.get("USER_PASSWORD_HASH", "").startswith("$6$")
           and "pw1" not in open(SAVED).read(), str(v))
@@ -376,7 +414,7 @@ die "Test failure"
           "✔ Boot loader" in screen and "● Kernel" in screen and "○ Boot menu" in screen, screen)
     check("progress screen shows the package and the log",
           "sys-kernel/gentoo-kernel-bin-6.18.67" in screen and "A line from emerge" in screen, screen)
-    check("progress header counts steps", "step 11 of 19" in screen, screen)
+    check("progress header counts steps", "step 11 of 20" in screen, screen)
     check("error screen appears when the installation stops", s.wait_for("The installation stopped", timeout=20), s.screen())
     screen = s.screen()
     check("error screen shows the reason and how to resume",

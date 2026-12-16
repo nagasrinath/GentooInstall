@@ -4,7 +4,8 @@
 #
 #   tests/install.sh [--boot uefi|bios] [--fs ext4|btrfs] [--init openrc|systemd]
 #                    [--swap zram|partition|zram+partition|none]
-#                    [--network networkmanager|dhcp|none] [--copy-connections] [--boot-test]
+#                    [--network networkmanager|dhcp|none] [--copy-connections]
+#                    [--apps "ID..."] [--bluetooth yes|no] [--boot-test]
 #
 # --copy-connections gives the installer saved NetworkManager connections as if
 # the live system had them, and checks they arrive in the new system.
@@ -17,7 +18,7 @@ set -u
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need_root
 
-boot=bios fs=ext4 init=openrc swap=zram network=dhcp copy=no boot_test=0
+boot=bios fs=ext4 init=openrc swap=zram network=dhcp copy=no apps="" bluetooth=no boot_test=0
 while (($#)); do
   case $1 in
     --boot) boot=$2 && shift ;;
@@ -26,6 +27,8 @@ while (($#)); do
     --swap) swap=$2 && shift ;;
     --network) network=$2 && shift ;;
     --copy-connections) copy=yes ;;
+    --apps) apps=$2 && shift ;;
+    --bluetooth) bluetooth=$2 && shift ;;
     --boot-test) boot_test=1 ;;
     *) echo "Unknown option: $1" >&2 && exit 2 ;;
   esac
@@ -49,7 +52,7 @@ if [[ $copy == yes ]]; then
   GI_LIVE_NM_DIR=$work/live-nm
 fi
 write_config "$work/test.conf" "DISK=$disk" "BOOT_MODE=$boot" "FILESYSTEM=$fs" "INIT=$init" "SWAP=$swap" \
-  "NETWORK=$network" "NET_COPY=$copy" \
+  "NETWORK=$network" "NET_COPY=$copy" "APPS=$apps" "BLUETOOTH=$bluetooth" \
   TIMEZONE=Europe/Berlin KEYMAP=de LOCALE=de_DE.UTF-8 \
   "EXTRA_PACKAGES=app-editors/nano app-misc/this-package-does-not-exist"
 
@@ -90,7 +93,7 @@ if [[ $init == systemd ]]; then
     check "systemd: resolv.conf uses systemd-resolved" test "$(readlink "$T/etc/resolv.conf")" = /run/systemd/resolve/stub-resolv.conf
   elif [[ $network == networkmanager ]]; then
     check "systemd: NetworkManager enabled" chroot "$T" systemctl is-enabled NetworkManager
-    check "systemd: networkd disabled" bash -c "! chroot '$T' systemctl is-enabled --quiet systemd-networkd"
+    check "systemd: networkd disabled" test ! -e "$T/etc/systemd/system/multi-user.target.wants/systemd-networkd.service"
   fi
   check "systemd: machine-id" test -s "$T/etc/machine-id"
   check "systemd: profile" bash -c "readlink '$T/etc/portage/make.profile' | grep -q '23.0/systemd$'"
@@ -113,6 +116,19 @@ case $swap:$init in
     check "zram: zram-init configured" grep -q '^type0=swap' "$T/etc/conf.d/zram-init"
     ;;
 esac
+for app in $apps; do
+  # shellcheck source=gentooinstall.sh
+  atom=$(source "$INSTALLER" && app_field "$app" 3)
+  check "app $app ($atom) installed" chroot "$T" portageq has_version / "$atom"
+done
+if [[ $bluetooth == yes ]]; then
+  check "bluetooth: BlueZ installed" chroot "$T" portageq has_version / net-wireless/bluez
+  if [[ $init == systemd ]]; then
+    check "bluetooth: service enabled" chroot "$T" systemctl is-enabled bluetooth
+  else
+    check "bluetooth: service in the default runlevel" test -L "$T/etc/runlevels/default/bluetooth"
+  fi
+fi
 if [[ $copy == yes ]]; then
   check "live Wi-Fi connection copied, readable by root only" \
     test "$(stat -c %a "$T/etc/NetworkManager/system-connections/HomeWiFi.nmconnection")" = 600
@@ -146,7 +162,19 @@ if ((boot_test)); then
     find "$T/boot/EFI" -maxdepth 2 | sort
   fi
 fi
-umount -R "$T" 2>/dev/null || umount -Rl "$T"
+# Booting the image while the file system is still mounted here shows a stale
+# Btrfs (its last 30 seconds of changes missing), so it must really unmount
+# shellcheck source=gentooinstall.sh
+(source "$INSTALLER" && stop_chroot_processes)
+sync
+check "the new system unmounts cleanly" umount -R "$T"
+if mountpoint -q "$T"; then
+  echo "--- still using $T:"
+  for p in /proc/[0-9]*; do
+    if [[ $(readlink "$p/root" 2>/dev/null) == "$T"* ]]; then echo "${p#/proc/} $(tr '\0' ' ' <"$p/cmdline")"; fi
+  done
+  umount -Rl "$T"
+fi
 swapoff "$disk"p* 2>/dev/null
 losetup -d "$disk" # the image file stays for the boot test; cleanup removes it
 
