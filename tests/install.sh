@@ -96,11 +96,12 @@ if [[ $init == systemd ]]; then
   check "systemd: profile" bash -c "readlink '$T/etc/portage/make.profile' | grep -q '23.0/systemd$'"
 else
   check "OpenRC: keyboard in conf.d/keymaps" grep -qx 'keymap="de"' "$T/etc/conf.d/keymaps"
-  check "OpenRC: sshd in default runlevel" test -e "$T/etc/runlevels/default/sshd"
+  # Runlevel entries are absolute symlinks; test -e would follow them into this machine's /etc
+  check "OpenRC: sshd in default runlevel" test -L "$T/etc/runlevels/default/sshd"
   if [[ $network == dhcp ]]; then
-    check "OpenRC: dhcpcd in default runlevel" test -e "$T/etc/runlevels/default/dhcpcd"
+    check "OpenRC: dhcpcd in default runlevel" test -L "$T/etc/runlevels/default/dhcpcd"
   elif [[ $network == networkmanager ]]; then
-    check "OpenRC: NetworkManager in default runlevel" test -e "$T/etc/runlevels/default/NetworkManager"
+    check "OpenRC: NetworkManager in default runlevel" test -L "$T/etc/runlevels/default/NetworkManager"
   fi
   check "OpenRC: profile" bash -c "readlink '$T/etc/portage/make.profile' | grep -q '23.0$'"
 fi
@@ -108,7 +109,7 @@ if [[ $boot == uefi ]]; then check "UEFI fallback loader" test -f "$T/boot/EFI/B
 case $swap:$init in
   zram*:systemd) check "zram: zram-generator configured" grep -q '^\[zram0\]' "$T/etc/systemd/zram-generator.conf" ;;
   zram*:openrc)
-    check "zram: zram-init in the boot runlevel" test -e "$T/etc/runlevels/boot/zram-init"
+    check "zram: zram-init in the boot runlevel" test -L "$T/etc/runlevels/boot/zram-init"
     check "zram: zram-init configured" grep -q '^type0=swap' "$T/etc/conf.d/zram-init"
     ;;
 esac
@@ -127,6 +128,24 @@ check "--resume after completion does nothing" grep -q 'already finished' <<<"$o
 
 echo "--- warnings"
 cat "$S/warnings" 2>/dev/null
+
+if ((boot_test)); then
+  # GRUB's menu and the kernel's console go to the serial port too (only in this
+  # test image), so a boot that does not reach SSH shows where it stopped
+  cfg=$T/boot/grub/grub.cfg
+  sed -i -E 's/^([[:space:]]*linux[[:space:]].*)$/\1 console=tty0 console=ttyS0,115200/' "$cfg"
+  {
+    printf '%s\n' 'serial --unit=0 --speed=115200' 'terminal_input serial console' 'terminal_output serial console'
+    cat "$cfg"
+  } >"$cfg.new"
+  mv "$cfg.new" "$cfg"
+  echo "--- GRUB menu"
+  grep -E '^[[:space:]]*(menuentry|linux|initrd)[[:space:]]' "$cfg" | head -6
+  if [[ $boot == uefi ]]; then
+    echo "--- EFI system partition"
+    find "$T/boot/EFI" -maxdepth 2 | sort
+  fi
+fi
 umount -R "$T" 2>/dev/null || umount -Rl "$T"
 swapoff "$disk"p* 2>/dev/null
 losetup -d "$disk" # the image file stays for the boot test; cleanup removes it
@@ -135,6 +154,7 @@ if ((boot_test)); then
   echo "== Booting the installed disk in QEMU"
   accel=(-accel tcg)
   if [[ -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
+  echo "QEMU acceleration: ${accel[*]}"
   firmware=()
   if [[ $boot == uefi ]]; then
     code="" vars=""
@@ -158,6 +178,11 @@ if ((boot_test)); then
     banner=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222 && read -r -t 4 line <&3 && echo "$line"' 2>/dev/null || true)
   done
   echo "SSH banner: ${banner:-(none after 10 minutes)}"
+  cp "$work/serial.log" /var/log/gentooinstall-boot.log 2>/dev/null || true
+  if [[ $banner != SSH-* ]]; then
+    echo "--- end of the serial console"
+    tail -n 100 "$work/serial.log" 2>/dev/null | tr -d '\r'
+  fi
   check "installed system boots and its SSH server answers" grep -q '^SSH-' <<<"$banner"
 fi
 

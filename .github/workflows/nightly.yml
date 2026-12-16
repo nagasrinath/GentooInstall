@@ -56,10 +56,12 @@ jobs:
           sudo bash tests/install.sh --init ${{ matrix.init }} --boot ${{ matrix.boot }}
           --fs ${{ matrix.fs }} --swap ${{ matrix.swap }} --network ${{ matrix.network }} ${{ matrix.copy }}
           --boot-test
-      - name: Keep the installation log
+      - name: Keep the installation and boot logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: install-log-${{ matrix.init }}-${{ matrix.boot }}-${{ matrix.fs }}-${{ matrix.swap }}-${{ matrix.network }}
-          path: /var/log/gentooinstall.log
+          path: |
+            /var/log/gentooinstall.log
+            /var/log/gentooinstall-boot.log
           if-no-files-found: ignore

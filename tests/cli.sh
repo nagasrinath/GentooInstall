@@ -22,6 +22,9 @@ work=$(mktemp -d)
 # Never the machine's own NetworkManager connections; tests that need some set this
 export GI_LIVE_NM_DIR=$work/no-connections
 
+out=$(bash -c "source '$INSTALLER'; printf 'Updating\e[A\e[72C \e[34;01m[ \e[32;01mok\e[34;01m ]\e[0m\n' | strip_escapes")
+check "log filter removes colour and cursor codes" test "$out" = "Updating [ ok ]"
+
 out=$(bash "$INSTALLER" --help)
 check "--help lists --resume" grep -q -- '--resume' <<<"$out"
 check "--version" test "$(bash "$INSTALLER" --version)" = "gentooinstall $(sed -n 's/^readonly VERSION="\(.*\)"/\1/p' "$INSTALLER")"

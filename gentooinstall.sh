@@ -2224,16 +2224,22 @@ confirm_erase() {
   fi
 }
 
+# Removes terminal escape sequences from output for the log file: colours, and
+# the cursor movement OpenRC's "[ ok ]" lines use
+strip_escapes() {
+  sed -u -E 's#\x1b\[[0-9;?]*[ -/]*[@-~]##g; s#\x1b[()][0-9A-Za-z]##g; s#\x1b[78=>]##g'
+}
+
 start_logging() {
   LOG_FILE=/var/log/gentooinstall.log
   if ! { mkdir -p /var/log && touch "$LOG_FILE"; } 2>/dev/null; then LOG_FILE=/tmp/gentooinstall.log; fi
   LOG_START=$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)
   if [[ $UI == tui ]]; then
     # The progress screen follows the log, so everything goes only there
-    exec > >(sed -u 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE") 2>&1
+    exec > >(strip_escapes >>"$LOG_FILE") 2>&1
   else
     # Screen keeps the colours, the log file gets plain text
-    exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE")) 2>&1
+    exec > >(tee >(strip_escapes >>"$LOG_FILE")) 2>&1
   fi
   printf '\n===== gentooinstall %s, %s =====\n' "$VERSION" "$(date)"
   printf 'Log file: %s\n' "$LOG_FILE"
