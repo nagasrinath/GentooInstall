@@ -38,11 +38,11 @@ readonly -a BTRFS_SUBVOLS=("@:/" "@home:/home" "@var:/var" "@tmp:/tmp" "@snapsho
 
 # Settings stored in a configuration file
 readonly -a CONFIG_KEYS=(DISK BOOT_MODE FILESYSTEM SWAP SWAP_GB DESKTOP INIT GPU BINPKG
-  HOSTNAME USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
+  HOSTNAME NETWORK NET_COPY USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
 readonly -a SECRET_KEYS=(ROOT_PASSWORD_HASH USER_PASSWORD_HASH)
 readonly -a LAYOUT_KEYS=(PART_EFI PART_SWAP PART_ROOT EFI_UUID SWAP_UUID ROOT_UUID)
 readonly -a MENU_ITEMS=(DISK BOOT_MODE FILESYSTEM SWAP DESKTOP INIT GPU BINPKG
-  HOSTNAME USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
+  HOSTNAME NETWORK USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
 
 # --noreplace: a step repeated by --resume skips packages that are already installed
 # Rules for the settings that are typed in
@@ -357,6 +357,72 @@ swap_text() { # short, for the settings screen
   esac
 }
 
+# Network is "networkmanager" (wired and Wi-Fi, changed later with nmtui or the
+# desktop's settings), "dhcp" (wired DHCP with dhcpcd or systemd-networkd) or
+# "none". With NET_COPY=yes the live system's NetworkManager connections are
+# copied, so the Wi-Fi joined for the installation works on the first boot.
+LIVE_NM_DIR=${GI_LIVE_NM_DIR:-/etc/NetworkManager/system-connections}
+
+# live_connections ARRAY - the live system's saved NetworkManager connections,
+# as "FILE<tab>NAME"; loopback connections are left out
+live_connections() {
+  local -n __lc=$1
+  local file id type
+  __lc=()
+  for file in "$LIVE_NM_DIR"/*; do
+    if [[ ! -f $file || ! -r $file ]] || ! grep -q '^\[connection\]' "$file"; then continue; fi
+    id=$(awk -F= '$1 == "id" { print substr($0, 4); exit }' "$file")
+    type=$(awk -F= '$1 == "type" { print $2; exit }' "$file")
+    if [[ $type == loopback ]]; then continue; fi
+    __lc+=("$file"$'\t'"${id:-${file##*/}}")
+  done
+}
+
+# Names of the connections that will be copied, joined with ", "
+live_connection_names() {
+  local entry names=""
+  local -a conns=()
+  live_connections conns
+  for entry in "${conns[@]}"; do names+="${names:+, }${entry#*$'\t'}"; done
+  echo "$names"
+}
+
+net_text() { # short, for the settings screen
+  local -a conns=()
+  case ${CFG[NETWORK]} in
+    networkmanager)
+      if [[ ${CFG[NET_COPY]} == yes ]]; then live_connections conns; fi
+      if ((${#conns[@]})); then echo "NetworkManager + ${#conns[@]} saved"; else echo "NetworkManager"; fi
+      ;;
+    dhcp) echo "DHCP, wired only" ;;
+    none) echo "none" ;;
+    *) echo "${CFG[NETWORK]}" ;;
+  esac
+}
+
+net_plan() { # long, for the plan
+  local names
+  case ${CFG[NETWORK]} in
+    networkmanager)
+      names=""
+      if [[ ${CFG[NET_COPY]} == yes ]]; then names=$(live_connection_names); fi
+      if [[ -n $names ]]; then
+        echo "NetworkManager, with this live system's saved connections: $names"
+      else
+        echo "NetworkManager"
+      fi
+      ;;
+    dhcp)
+      if [[ ${CFG[INIT]} == systemd ]]; then
+        echo "DHCP on wired interfaces (systemd-networkd)"
+      else
+        echo "DHCP on wired interfaces (dhcpcd)"
+      fi
+      ;;
+    *) echo "none: set it up yourself after the first boot" ;;
+  esac
+}
+
 # One build job per 2 GiB of RAM, at most one per CPU thread: compiling Qt,
 # LLVM or Firefox with more jobs than that runs out of memory.
 build_jobs() {
@@ -382,6 +448,8 @@ set_defaults() {
     [GPU]=$(detect_gpu)
     [BINPKG]=yes
     [HOSTNAME]=gentoo
+    [NETWORK]=networkmanager
+    [NET_COPY]=yes
     [USERNAME]=""
     [TIMEZONE]=$(detect_timezone)
     [KEYMAP]=us
@@ -416,6 +484,17 @@ normalize_config() {
     disk) CFG[SWAP]=partition ;;
     no | off | 0) CFG[SWAP]=none ;;
     *) CFG[SWAP]=${CFG[SWAP],,} ;;
+  esac
+  case ${CFG[NETWORK]:-} in
+    # Before there was a choice: console installs used DHCP, desktops NetworkManager
+    "") if [[ ${CFG[DESKTOP]} == console ]]; then CFG[NETWORK]=dhcp; else CFG[NETWORK]=networkmanager; fi ;;
+    nm | network-manager | networkmanager | NetworkManager) CFG[NETWORK]=networkmanager ;;
+    dhcpcd | networkd | systemd-networkd) CFG[NETWORK]=dhcp ;;
+    *) CFG[NETWORK]=${CFG[NETWORK],,} ;;
+  esac
+  case ${CFG[NET_COPY]:-} in
+    "" | n | no | false | 0) CFG[NET_COPY]=no ;;
+    y | yes | true | 1) CFG[NET_COPY]=yes ;;
   esac
 }
 
@@ -564,6 +643,10 @@ config_problems() {
     done < <(field_problem SWAP_GB "${CFG[SWAP_GB]}")
     if [[ ${CFG[SWAP_GB]} == 0 ]]; then p+=("The swap partition needs a size of at least 1 GiB"); fi
   fi
+  if ! is_one_of "${CFG[NETWORK]}" networkmanager dhcp none; then
+    p+=("Network must be networkmanager, dhcp or none")
+  fi
+  if ! is_one_of "${CFG[NET_COPY]}" yes no; then p+=("NET_COPY must be yes or no"); fi
   if ! is_one_of "${CFG[DESKTOP]}" kde gnome xfce console; then p+=("Desktop must be kde, gnome, xfce or console"); fi
   if ! is_one_of "${CFG[INIT]}" openrc systemd; then p+=("Init system must be openrc or systemd"); fi
   if ! is_one_of "${CFG[GPU]}" amd intel nvidia other; then p+=("Graphics must be amd, intel, nvidia or other"); fi
@@ -611,6 +694,7 @@ config_notes() {
   fi
   if [[ ${CFG[GPU]} == nvidia ]]; then echo "NVIDIA support has not been tested yet."; fi
   if [[ ${CFG[BINPKG]} == no ]]; then echo "Compiling everything from source can take many hours."; fi
+  if [[ ${CFG[NETWORK]} == none ]]; then echo "No network is set up: configure it yourself after the first boot."; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -629,6 +713,7 @@ menu_label() {
     GPU) echo "Graphics" ;;
     BINPKG) echo "Binary packages" ;;
     HOSTNAME) echo "Host name" ;;
+    NETWORK) echo "Network" ;;
     USERNAME) echo "User name" ;;
     ROOT_PASSWORD_HASH) echo "Root password" ;;
     USER_PASSWORD_HASH) echo "User password" ;;
@@ -658,6 +743,7 @@ menu_value() {
       if [[ $v == btrfs ]]; then echo "Btrfs with subvolumes"; else echo "$v"; fi
       ;;
     SWAP) swap_text ;;
+    NETWORK) net_text ;;
     SWAP_GB)
       if [[ $v == 0 ]]; then echo "none"; else echo "$v GiB (root gets the rest of the disk)"; fi
       ;;
@@ -724,6 +810,14 @@ menu_edit() {
         "no:No - compile everything from source (can take many hours)"
       ;;
     HOSTNAME) ask v "Host name" "$v" ;;
+    NETWORK)
+      v=$(net_choice)
+      local -a opts=()
+      net_options opts
+      choose v "Network:" "${opts[@]}"
+      net_apply_choice "$v"
+      v=${CFG[NETWORK]}
+      ;;
     USERNAME) ask v "User name (lowercase)" "$v" ;;
     ROOT_PASSWORD_HASH) ask_password v "root" ;;
     USER_PASSWORD_HASH) ask_password v "${CFG[USERNAME]:-the user}" ;;
@@ -1319,6 +1413,36 @@ list_locales() {
   done </usr/share/i18n/SUPPORTED
 }
 
+# The network choices: with saved connections on the live system, NetworkManager
+# is offered with and without them ("nm-copy" and "networkmanager").
+net_options() {
+  local -n __opts=$1
+  local names
+  names=$(live_connection_names)
+  __opts=()
+  if [[ -n $names ]]; then
+    __opts+=("nm-copy:NetworkManager + saved connections: $names")
+  fi
+  __opts+=("networkmanager:NetworkManager"
+    "dhcp:Simple DHCP on wired interfaces ($([[ ${CFG[INIT]} == systemd ]] && echo systemd-networkd || echo dhcpcd))"
+    "none:None, set it up yourself")
+}
+
+net_choice() { # the current setting as one of net_options' values
+  if [[ ${CFG[NETWORK]} == networkmanager && ${CFG[NET_COPY]} == yes && -n $(live_connection_names) ]]; then
+    echo nm-copy
+  else
+    echo "${CFG[NETWORK]}"
+  fi
+}
+
+net_apply_choice() {
+  case $1 in
+    nm-copy) CFG[NETWORK]=networkmanager CFG[NET_COPY]=yes ;;
+    *) CFG[NETWORK]=$1 CFG[NET_COPY]=no ;;
+  esac
+}
+
 help_text() {
   case $1 in
     DISK) echo "The disk Gentoo is installed on. Everything on it is erased: it gets a new partition table with an EFI partition (UEFI), swap if you want it, and the root partition on the rest." ;;
@@ -1330,6 +1454,7 @@ help_text() {
     GPU) echo "Which graphics drivers to set up. The default is what was detected in this computer." ;;
     BINPKG) echo "Gentoo's signed, precompiled packages make the installation many times faster. Without them everything is compiled from source, which can take many hours." ;;
     HOSTNAME) echo "The computer's name on the network." ;;
+    NETWORK) echo "NetworkManager handles wired and Wi-Fi networks; change it later with nmtui or the desktop's network settings. It can bring along the connections saved on this live system, Wi-Fi passwords included, so the network used for the installation works on the first boot. Simple DHCP only sets up wired interfaces." ;;
     USERNAME) echo "Your everyday account. It can use sudo with its own password." ;;
     ROOT_PASSWORD_HASH) echo "Password of the administrator account, root. Only a SHA-512 hash of it is kept." ;;
     USER_PASSWORD_HASH) echo "Password of your user account. Only a SHA-512 hash of it is kept." ;;
@@ -1370,6 +1495,9 @@ tui_needs_attention() {
         return 0
       fi
       ;;
+    NETWORK)
+      if ! is_one_of "${CFG[NETWORK]}" networkmanager dhcp none; then return 0; fi
+      ;;
     HOSTNAME | USERNAME | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
       if [[ -n $(field_problem "$1" "${CFG[$1]}") ]]; then return 0; fi
       ;;
@@ -1383,7 +1511,7 @@ tui_draw_main() {
   tui_size
   if ((TUI_COLS >= 110)); then lw=54; fi
   rw=$((TUI_COLS - lw))
-  body=$((TUI_ROWS - 3)) inner=$((TUI_ROWS - 5))
+  body=$((TUI_ROWS - 2)) inner=$((TUI_ROWS - 4))
   problems=$(config_problems)
   notes=$(config_notes)
   count=0
@@ -1469,12 +1597,7 @@ tui_draw_main() {
     row=$((row + 1))
   done
 
-  # Status and keys
-  if ((count)); then
-    tb_at $((TUI_ROWS - 1)) 2 "$T_YELLOW$count thing(s) to do before installing (listed on the right)$T_RESET"
-  else
-    tb_at $((TUI_ROWS - 1)) 2 "${T_GREEN}Ready to install: choose Install or press i$T_RESET"
-  fi
+  # Keys (what is still to do is on the right and in the Install row)
   tb_at "$TUI_ROWS" 2 "$T_DIM$G_UPDOWN move   Enter change   i install   s save   q quit$T_RESET"
 }
 
@@ -1540,6 +1663,13 @@ tui_edit() {
         "yes:Yes, use precompiled packages (recommended)" "no:No, compile everything from source" || return 0
       ;;
     HOSTNAME) tui_input v "Host name" "$(help_text HOSTNAME)" 0 HOSTNAME || return 0 ;;
+    NETWORK)
+      v=$(net_choice)
+      net_options opts
+      tui_select v "Network" "$(help_text NETWORK)" "${opts[@]}" || return 0
+      net_apply_choice "$v"
+      return 0
+      ;;
     USERNAME) tui_input v "User name" "$(help_text USERNAME) Lowercase letters, digits, '_' and '-'." 0 USERNAME || return 0 ;;
     ROOT_PASSWORD_HASH) tui_password v root || return 0 ;;
     USER_PASSWORD_HASH) tui_password v "${CFG[USERNAME]:-the user}" || return 0 ;;
@@ -1688,7 +1818,7 @@ tui_menu() {
           return 0
         fi
         ;;
-      DISK | BOOT_MODE | FILESYSTEM | SWAP | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | USERNAME | \
+      DISK | BOOT_MODE | FILESYSTEM | SWAP | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | NETWORK | USERNAME | \
         ROOT_PASSWORD_HASH | USER_PASSWORD_HASH | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
         tui_edit "$key"
         ;;
@@ -1918,13 +2048,16 @@ load_desktop_spec() {
       ;;
   esac
   if [[ ${CFG[DESKTOP]} != console ]]; then
-    DE_REQUIRED=(x11-base/xorg-server app-admin/sudo net-misc/networkmanager "${DE_REQUIRED[@]}")
+    DE_REQUIRED=(x11-base/xorg-server app-admin/sudo "${DE_REQUIRED[@]}")
     DE_OPTIONAL+=(x11-apps/xinit)
     # OpenRC starts the display manager through the display-manager service
     if [[ ${CFG[INIT]} == openrc ]]; then DE_REQUIRED+=(gui-libs/display-manager-init); fi
-  elif [[ ${CFG[INIT]} == openrc ]]; then
-    DE_REQUIRED+=(net-misc/dhcpcd)
   fi
+  case ${CFG[NETWORK]} in
+    networkmanager) DE_REQUIRED+=(net-misc/networkmanager) ;;
+    # systemd-networkd is part of systemd
+    dhcp) if [[ ${CFG[INIT]} == openrc ]]; then DE_REQUIRED+=(net-misc/dhcpcd); fi ;;
+  esac
   DE_OPTIONAL+=(app-misc/fastfetch sys-process/htop)
   if [[ ${CFG[FILESYSTEM]} == btrfs ]]; then DE_OPTIONAL+=(sys-fs/btrfsmaintenance); fi
   # Swap on zram: zram-generator (as on Fedora and Arch) or the OpenRC service zram-init
@@ -2008,7 +2141,8 @@ show_plan() {
   printf '  %-15s %s\n' "Desktop" "$DE_NAME" "Init system" "$(menu_value INIT)" "Swap" "$zram" \
     "Packages" "$(menu_value BINPKG)" "Profile" "$(target_profile)" \
     "Boot loader" "GRUB (${CFG[BOOT_MODE]^^})" "Kernel" "gentoo-kernel-bin" \
-    "Graphics" "${CFG[GPU]}" "Host name" "${CFG[HOSTNAME]}" "User" "${CFG[USERNAME]} (sudo)" \
+    "Graphics" "${CFG[GPU]}" "Host name" "${CFG[HOSTNAME]}" "Network" "$(net_plan)" \
+    "User" "${CFG[USERNAME]} (sudo)" \
     "Time zone" "${CFG[TIMEZONE]}" "Keyboard" "${CFG[KEYMAP]}" "Locale" "${CFG[LOCALE]}" \
     "Extra packages" "${CFG[EXTRA_PACKAGES]:-(none)}"
   notes=$(config_notes)
@@ -2248,7 +2382,7 @@ record_layout() {
 }
 
 load_state() { # load_state PREFIX
-  CFG[SWAP]="" # installations started before the SWAP setting existed
+  CFG[SWAP]="" CFG[NETWORK]="" CFG[NET_COPY]="" # installations started by older versions
   read_kv "$1$STATE_DIR/install.conf" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"
   read_kv "$1$STATE_DIR/layout.conf" LAYOUT "${LAYOUT_KEYS[@]}"
   normalize_config
@@ -2390,10 +2524,36 @@ install_stage3() {
   rm -f -- "$tarball" "$tarball.DIGESTS" "$tarball.asc"
 }
 
+# Copies the live system's NetworkManager connections, Wi-Fi passwords included,
+# readable by root only as NetworkManager requires. A binding to an interface
+# name is dropped: the live system may name the network cards differently.
+copy_live_connections() {
+  local dest=$TARGET/etc/NetworkManager/system-connections entry file name
+  local -a conns=()
+  live_connections conns
+  if ((${#conns[@]} == 0)); then
+    info "This live system has no saved network connections to copy."
+    return 0
+  fi
+  install -d -m 0700 "$dest"
+  for entry in "${conns[@]}"; do
+    file=${entry%%$'\t'*}
+    name=${file##*/}
+    if [[ $name != *.nmconnection ]]; then name+=.nmconnection; fi
+    (
+      umask 077
+      sed '/^interface-name=/d' "$file" >"$dest/$name"
+    )
+    chmod 600 "$dest/$name"
+    info "Network connection copied: ${entry#*$'\t'}"
+  done
+}
+
 prepare_chroot() {
   section "$(step_title chroot)"
   [[ -e /etc/resolv.conf ]] || die "The live environment has no /etc/resolv.conf, so the new system would have no DNS."
   cp --dereference --remove-destination /etc/resolv.conf "$TARGET/etc/resolv.conf"
+  if [[ ${CFG[NETWORK]} == networkmanager && ${CFG[NET_COPY]} == yes ]]; then copy_live_connections; fi
   if ! mountpoint -q "$TARGET/proc"; then mount --types proc /proc "$TARGET/proc"; fi
   if ! mountpoint -q "$TARGET/sys"; then
     mount --rbind /sys "$TARGET/sys"
@@ -2984,14 +3144,16 @@ openrc_enable() { # openrc_enable SERVICE RUNLEVEL
 }
 
 services_openrc() {
+  if [[ -e /etc/init.d/dbus ]]; then openrc_enable dbus default; fi
+  case ${CFG[NETWORK]} in
+    networkmanager) openrc_enable NetworkManager default ;;
+    dhcp) openrc_enable dhcpcd default ;;
+  esac
   if [[ ${CFG[DESKTOP]} == console ]]; then
-    openrc_enable dhcpcd default
     openrc_enable sshd default
     return 0
   fi
-  if [[ -e /etc/init.d/dbus ]]; then openrc_enable dbus default; fi
   if [[ -e /etc/init.d/elogind ]]; then openrc_enable elogind boot; fi
-  openrc_enable NetworkManager default
   openrc_enable display-manager default
 }
 
@@ -3000,7 +3162,8 @@ services_systemd() {
   local -a user_units=()
   systemd-machine-id-setup
   systemctl preset-all --preset-mode=enable-only
-  if [[ ${CFG[DESKTOP]} == console ]]; then
+  # Only the chosen network service runs (the presets enable systemd-networkd)
+  if [[ ${CFG[NETWORK]} == dhcp ]]; then
     mkdir -p /etc/systemd/network
     cat >/etc/systemd/network/20-wired.network <<'EOF'
 # Every wired interface gets an address by DHCP
@@ -3010,14 +3173,18 @@ Name=en* eth*
 [Network]
 DHCP=yes
 EOF
-    systemctl enable systemd-networkd.service systemd-resolved.service sshd.service
+    systemctl enable systemd-networkd.service systemd-resolved.service
+  else
+    systemctl disable systemd-networkd.service systemd-networkd.socket \
+      systemd-networkd-wait-online.service >/dev/null 2>&1 || true
+  fi
+  if [[ ${CFG[NETWORK]} == networkmanager ]]; then systemctl enable NetworkManager.service; fi
+  if [[ ${CFG[DESKTOP]} == console ]]; then
+    systemctl enable sshd.service
     systemctl set-default multi-user.target
     return 0
   fi
-  # NetworkManager manages the network; networkd would only delay booting
-  systemctl disable systemd-networkd.service systemd-networkd.socket \
-    systemd-networkd-wait-online.service >/dev/null 2>&1 || true
-  systemctl enable NetworkManager.service "$DM.service"
+  systemctl enable "$DM.service"
   systemctl set-default graphical.target
   for unit in pipewire.socket pipewire-pulse.socket wireplumber.service; do
     if [[ -e /usr/lib/systemd/user/$unit ]]; then user_units+=("$unit"); fi
@@ -3094,7 +3261,7 @@ chroot_users() {
 # Always runs last, also after --resume, because prepare_chroot copies the live
 # resolv.conf over the link.
 chroot_finalize() {
-  if [[ ${CFG[INIT]} == systemd && ${CFG[DESKTOP]} == console ]]; then
+  if [[ ${CFG[INIT]} == systemd && ${CFG[NETWORK]} == dhcp ]]; then
     ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
   fi
 }
@@ -3108,6 +3275,10 @@ verify() { # verify "Description" COMMAND...
     printf '  %sFAIL%s  %s\n' "$C_RED" "$C_RESET" "$desc"
     VERIFY_FAILED+=("$desc")
   fi
+}
+
+connections_private() {
+  [[ -z $(find /etc/NetworkManager/system-connections -type f ! -perm 0600 2>/dev/null) ]]
 }
 
 init_is_systemd() { [[ $(readlink -f /sbin/init) == */systemd ]]; }
@@ -3143,11 +3314,15 @@ chroot_verify() {
   verify "User ${CFG[USERNAME]} exists" id -u "${CFG[USERNAME]}"
   verify "Root password is set" password_is_set root
   verify "Password for ${CFG[USERNAME]} is set" password_is_set "${CFG[USERNAME]}"
+  case ${CFG[NETWORK]}:${CFG[INIT]} in
+    networkmanager:*) services=(NetworkManager) ;;
+    dhcp:openrc) services=(dhcpcd) ;;
+    dhcp:systemd) services=(systemd-networkd) ;;
+  esac
   case ${CFG[INIT]}:${CFG[DESKTOP]} in
-    openrc:console) services=(dhcpcd sshd) ;;
-    openrc:*) services=(NetworkManager display-manager) ;;
-    systemd:console) services=(systemd-networkd sshd) ;;
-    systemd:*) services=(NetworkManager "$DM") ;;
+    *:console) services+=(sshd) ;;
+    openrc:*) services+=(display-manager) ;;
+    systemd:*) services+=("$DM") ;;
   esac
   for svc in "${services[@]}"; do verify "$svc starts at boot" service_enabled "$svc"; done
   if swap_has_zram && [[ ${CFG[INIT]} == systemd ]]; then
@@ -3156,6 +3331,9 @@ chroot_verify() {
   elif swap_has_zram; then
     verify "zram-init starts at boot" test -e /etc/runlevels/boot/zram-init
     verify "Swap on zram is configured" grep -q '^type0=swap' /etc/conf.d/zram-init
+  fi
+  if [[ -d /etc/NetworkManager/system-connections ]]; then
+    verify "Network connections are readable by root only" connections_private
   fi
   if swap_has_partition; then
     verify "/etc/fstab has the swap partition" grep -Eq "^UUID=${LAYOUT[SWAP_UUID]}[[:space:]]+none[[:space:]]+swap" /etc/fstab
@@ -3274,7 +3452,8 @@ main() {
   if ((OPT_PLAIN == 0)) && tui_possible; then UI=tui; fi
   set_defaults
   if [[ -n $OPT_CONFIG ]]; then
-    CFG[SWAP]="" # worked out from SWAP_GB by normalize_config if the file has no SWAP
+    # Worked out by normalize_config when the file is older than these settings
+    CFG[SWAP]="" CFG[NETWORK]="" CFG[NET_COPY]=""
     read_kv "$OPT_CONFIG" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"
   fi
   if [[ -n $OPT_DESKTOP ]]; then CFG[DESKTOP]=$OPT_DESKTOP; fi

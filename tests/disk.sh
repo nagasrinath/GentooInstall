@@ -63,6 +63,22 @@ if [[ -z ${GI_SKIP_STAGE3:-} ]]; then
   check "stage3: state survived unpacking" test -r "$TARGET$STATE_DIR/install.conf"
 fi
 
+# --- The live system's NetworkManager connections are copied privately, without interface bindings
+LIVE_NM_DIR=$(mktemp -d)
+make_live_connections "$LIVE_NM_DIR"
+mkdir -p "$TARGET/etc"
+CFG[NETWORK]=networkmanager CFG[NET_COPY]=yes
+run copy_live_connections
+nm=$TARGET/etc/NetworkManager/system-connections
+check "network: Wi-Fi connection copied" test -f "$nm/HomeWiFi.nmconnection"
+check "network: old-style keyfile gets the .nmconnection name" test -f "$nm/Office.nmconnection"
+check "network: loopback and other files are not copied" bash -c "! compgen -G '$nm/lo*' && ! compgen -G '$nm/README*'"
+check "network: copies are readable by root only" test "$(stat -c %a "$nm/HomeWiFi.nmconnection")" = 600
+check "network: their directory is private" test "$(stat -c %a "$nm")" = 700
+check "network: interface binding dropped" bash -c "! grep -q '^interface-name=' '$nm/HomeWiFi.nmconnection'"
+check "network: Wi-Fi password kept" grep -q '^psk=correct horse battery staple$' "$nm/HomeWiFi.nmconnection"
+rm -rf "$LIVE_NM_DIR"
+
 # --- Resume after the live system restarted: nothing mounted, settings unknown
 run unmount_target
 check "resume: everything unmounted" bash -c "! mountpoint -q $TARGET"

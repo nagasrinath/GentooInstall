@@ -3,7 +3,11 @@
 # and optionally booted in QEMU until its SSH server answers.
 #
 #   tests/install.sh [--boot uefi|bios] [--fs ext4|btrfs] [--init openrc|systemd]
-#                    [--swap zram|partition|zram+partition|none] [--boot-test]
+#                    [--swap zram|partition|zram+partition|none]
+#                    [--network networkmanager|dhcp|none] [--copy-connections] [--boot-test]
+#
+# --copy-connections gives the installer saved NetworkManager connections as if
+# the live system had them, and checks they arrive in the new system.
 #
 # Needs root, an amd64 machine and about 15 GB of free space in $GI_TEST_DIR
 # (default /var/tmp). The boot test needs qemu-system-x86_64 (and OVMF for
@@ -13,13 +17,15 @@ set -u
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need_root
 
-boot=bios fs=ext4 init=openrc swap=zram boot_test=0
+boot=bios fs=ext4 init=openrc swap=zram network=dhcp copy=no boot_test=0
 while (($#)); do
   case $1 in
     --boot) boot=$2 && shift ;;
     --fs) fs=$2 && shift ;;
     --init) init=$2 && shift ;;
     --swap) swap=$2 && shift ;;
+    --network) network=$2 && shift ;;
+    --copy-connections) copy=yes ;;
     --boot-test) boot_test=1 ;;
     *) echo "Unknown option: $1" >&2 && exit 2 ;;
   esac
@@ -37,11 +43,17 @@ disk=""
 new_loop_disk disk 30G
 image=${LOOPS[0]#*:}
 work=$(mktemp -d)
+export GI_LIVE_NM_DIR=$work/no-connections
+if [[ $copy == yes ]]; then
+  make_live_connections "$work/live-nm"
+  GI_LIVE_NM_DIR=$work/live-nm
+fi
 write_config "$work/test.conf" "DISK=$disk" "BOOT_MODE=$boot" "FILESYSTEM=$fs" "INIT=$init" "SWAP=$swap" \
+  "NETWORK=$network" "NET_COPY=$copy" \
   TIMEZONE=Europe/Berlin KEYMAP=de LOCALE=de_DE.UTF-8 \
   "EXTRA_PACKAGES=app-editors/nano app-misc/this-package-does-not-exist"
 
-echo "== Installing: console, $init, $boot, $fs, swap $swap on $disk"
+echo "== Installing: console, $init, $boot, $fs, swap $swap, network $network on $disk"
 start=$(date +%s)
 bash "$INSTALLER" --config "$work/test.conf" --unattended
 rc=$?
@@ -72,15 +84,24 @@ if [[ $init == systemd ]]; then
   check "systemd: keyboard in vconsole.conf" grep -qx KEYMAP=de "$T/etc/vconsole.conf"
   check "systemd: locale.conf" grep -q de_DE.UTF-8 "$T/etc/locale.conf"
   check "systemd: sshd enabled" chroot "$T" systemctl is-enabled sshd
-  check "systemd: networkd enabled" chroot "$T" systemctl is-enabled systemd-networkd
   check "systemd: boots to multi-user.target" bash -c "readlink '$T/etc/systemd/system/default.target' | grep -q multi-user"
-  check "systemd: resolv.conf uses systemd-resolved" test "$(readlink "$T/etc/resolv.conf")" = /run/systemd/resolve/stub-resolv.conf
+  if [[ $network == dhcp ]]; then
+    check "systemd: networkd enabled" chroot "$T" systemctl is-enabled systemd-networkd
+    check "systemd: resolv.conf uses systemd-resolved" test "$(readlink "$T/etc/resolv.conf")" = /run/systemd/resolve/stub-resolv.conf
+  elif [[ $network == networkmanager ]]; then
+    check "systemd: NetworkManager enabled" chroot "$T" systemctl is-enabled NetworkManager
+    check "systemd: networkd disabled" bash -c "! chroot '$T' systemctl is-enabled --quiet systemd-networkd"
+  fi
   check "systemd: machine-id" test -s "$T/etc/machine-id"
   check "systemd: profile" bash -c "readlink '$T/etc/portage/make.profile' | grep -q '23.0/systemd$'"
 else
   check "OpenRC: keyboard in conf.d/keymaps" grep -qx 'keymap="de"' "$T/etc/conf.d/keymaps"
   check "OpenRC: sshd in default runlevel" test -e "$T/etc/runlevels/default/sshd"
-  check "OpenRC: dhcpcd in default runlevel" test -e "$T/etc/runlevels/default/dhcpcd"
+  if [[ $network == dhcp ]]; then
+    check "OpenRC: dhcpcd in default runlevel" test -e "$T/etc/runlevels/default/dhcpcd"
+  elif [[ $network == networkmanager ]]; then
+    check "OpenRC: NetworkManager in default runlevel" test -e "$T/etc/runlevels/default/NetworkManager"
+  fi
   check "OpenRC: profile" bash -c "readlink '$T/etc/portage/make.profile' | grep -q '23.0$'"
 fi
 if [[ $boot == uefi ]]; then check "UEFI fallback loader" test -f "$T/boot/EFI/BOOT/BOOTX64.EFI"; fi
@@ -91,6 +112,10 @@ case $swap:$init in
     check "zram: zram-init configured" grep -q '^type0=swap' "$T/etc/conf.d/zram-init"
     ;;
 esac
+if [[ $copy == yes ]]; then
+  check "live Wi-Fi connection copied, readable by root only" \
+    test "$(stat -c %a "$T/etc/NetworkManager/system-connections/HomeWiFi.nmconnection")" = 600
+fi
 if [[ $swap == *partition ]]; then
   check "swap partition in fstab" grep -Eq '^UUID=[^ ]+[[:space:]]+none[[:space:]]+swap' "$T/etc/fstab"
 else

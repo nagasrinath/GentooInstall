@@ -66,7 +66,7 @@ The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `G
   - *⚠️ NVIDIA support has not been tested yet*
 - **Swap on zram** - Compressed swap in RAM by default, as on Fedora and Arch: as large as the RAM (at most 8 GiB), zstd compression, nothing on the disk. Set up with `zram-generator` on systemd and `zram-init` on OpenRC. A swap partition (for hibernation) can be chosen instead or in addition; zram is then used first.
 - **Memory-aware builds** - One build job per 2 GiB of RAM (at most one per CPU thread), so large builds don't run out of memory
-- **Network configuration** - NetworkManager (desktops); dhcpcd (console, OpenRC) or systemd-networkd (console, systemd)
+- **Network setup** - NetworkManager by default, console installs included, so wired and Wi-Fi networks work and `nmtui` is there to change them. The connections saved on the live system (for example the Wi-Fi joined with `nmtui` for the installation, password included) are copied into the new system, readable by root only, so the network works on the first boot. Simple DHCP on wired interfaces (dhcpcd or systemd-networkd), or no network setup, can be chosen instead.
 - **User creation** - User in the `wheel` group with `sudo` (password required)
 
 ## 📋 Requirements
@@ -112,6 +112,7 @@ The settings screen shows every setting with its current value; help for the hig
     │   Graphics        amd                      ││ Now: KDE Plasma                │
     │   Binary packages yes, precompiled         ││                                │
     │   Host name       gentoo-box               ││                                │
+    │   Network         NetworkManager + 1 saved ││                                │
     │   User name       alice                    ││                                │
     │   Root password   set                      ││                                │
     │   User password   set                      ││                                │
@@ -123,7 +124,6 @@ The settings screen shows every setting with its current value; help for the hig
     │   Install         ready                    ││                                │
     │   Quit                                     ││ Ready to install.              │
     └────────────────────────────────────────────┘└────────────────────────────────┘
-     Ready to install: choose Install or press i
      ↑↓ move   Enter change   i install   s save   q quit
 ```
 
@@ -150,6 +150,7 @@ On terminals smaller than 80x24, without a terminal, or with `--plain`, the inst
 | Graphics | detected (`amd`, `intel`, `nvidia`* or `other`) |
 | Binary packages | yes |
 | Host name, user name, passwords | asked; passwords are stored only as SHA-512 hashes |
+| Network | NetworkManager, with the live system's saved connections when it has any; or simple DHCP on wired interfaces, or none |
 | Time zone | from the live system, otherwise `UTC` |
 | Keyboard, locale | `us`, `en_US.UTF-8` |
 | Extra packages | none (any packages to add, for example `app-editors/vim`) |
@@ -276,11 +277,11 @@ Finished steps are skipped. This also works after restarting the live system: th
 - OpenSSH server (enabled by default)
 - sudo
 - btop (resource monitor)
-- dhcpcd (OpenRC) or systemd-networkd (systemd) for DHCP on every wired interface
+- NetworkManager (`nmtui` for Wi-Fi), or with the simple DHCP choice dhcpcd (OpenRC) or systemd-networkd (systemd)
 - fastfetch
 - htop
 
-All desktops also get NetworkManager, sudo and Xorg.
+All desktops also get sudo and Xorg, and NetworkManager unless another network choice is made.
 
 ## ⚙️ Configuration Details
 
@@ -366,10 +367,11 @@ reboot
 - systemd: `systemctl status display-manager` and `journalctl -b -u sddm` (or `gdm`, `lightdm`)
 - Check `/var/log/Xorg.0.log`
 
-### Network Issues (Console)
+### Network Issues
 - Check the interface name: `ip link show`
-- OpenRC: `rc-service dhcpcd status`
-- systemd: `networkctl status` and `cat /etc/systemd/network/20-wired.network`
+- NetworkManager: `nmcli device` shows the state, `nmtui` joins a Wi-Fi network or changes a connection; copied connections are in `/etc/NetworkManager/system-connections`
+- Simple DHCP on OpenRC: `rc-service dhcpcd status`
+- Simple DHCP on systemd: `networkctl status` and `cat /etc/systemd/network/20-wired.network`
 
 ## ⭕ Disclaimer
 

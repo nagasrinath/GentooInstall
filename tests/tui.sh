@@ -29,9 +29,10 @@ disk=""
 new_loop_disk disk 64G
 work=$(mktemp -d)
 write_config "$work/complete.conf" "DISK=$disk"
+make_live_connections "$work/live-nm"
 
 GI_INSTALLER=$INSTALLER GI_DISK=$disk GI_DISK_INDEX=$(disk_menu_index "$disk") \
-  GI_CONFIG=$work/complete.conf GI_SAVED=$saved python3 "$REPO/tests/tui.py"
+  GI_CONFIG=$work/complete.conf GI_SAVED=$saved GI_LIVE_NM_DIR=$work/live-nm python3 "$REPO/tests/tui.py"
 rc=$?
 check "the disk was not touched" test -z "$(blkid -p "$disk" 2>/dev/null)"
 rm -rf "$work"

@@ -22,7 +22,7 @@ DISK = os.environ["GI_DISK"]
 DISK_INDEX = int(os.environ["GI_DISK_INDEX"])
 SAVED = os.environ.get("GI_SAVED", "/root/gentooinstall.conf")
 
-UP, DOWN, ENTER, ESC, CTRL_U = "\x1b[A", "\x1b[B", "\r", "\x1b", "\x15"
+UP, DOWN, HOME, ENTER, ESC, CTRL_U = "\x1b[A", "\x1b[B", "\x1b[H", "\r", "\x1b", "\x15"
 CSI = re.compile(r"\x1b\[([?0-9;]*)([A-Za-z])")
 RESULTS = {"pass": 0, "fail": 0}
 
@@ -219,6 +219,20 @@ def guided_dry_run():
     s.send(ENTER)
     check("host name set", s.wait_re(r"Host name\s+gitest"), s.screen())
 
+    check("live connections are copied by default", s.wait_re(r"Network\s+NetworkManager \+ 2 saved"), s.screen())
+    s.send(DOWN)
+    s.send(ENTER)  # Network
+    check("network picker offers the live connections",
+          s.wait_for("NetworkManager + saved connections: HomeWiFi, Office"), s.screen())
+    s.send(DOWN, 0.15)
+    s.send(DOWN, 0.15)
+    s.send(ENTER)
+    check("simple DHCP chosen", s.wait_re(r"Network\s+DHCP, wired only"), s.screen())
+    s.send(ENTER)
+    s.send(HOME)
+    s.send(ENTER)
+    check("NetworkManager with the live connections chosen again", s.wait_re(r"Network\s+NetworkManager \+ 2 saved"), s.screen())
+
     s.send(DOWN)
     s.send(ENTER)  # User name
     s.type("alice")
@@ -280,6 +294,7 @@ def guided_dry_run():
     check("saved: host, user, time zone, keyboard",
           (v.get("HOSTNAME"), v.get("USERNAME"), v.get("TIMEZONE"), v.get("KEYMAP")) == ("gitest", "alice", "Europe/Berlin", "us"), str(v))
     check("saved: swap", (v.get("SWAP"), v.get("SWAP_GB")) == ("zram+partition", "4"), str(v))
+    check("saved: network", (v.get("NETWORK"), v.get("NET_COPY")) == ("networkmanager", "yes"), str(v))
     check("saved: password hashes, not passwords",
           v.get("ROOT_PASSWORD_HASH", "").startswith("$6$") and v.get("USER_PASSWORD_HASH", "").startswith("$6$")
           and "pw1" not in open(SAVED).read(), str(v))

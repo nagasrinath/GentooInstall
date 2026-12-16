@@ -69,6 +69,21 @@ disk_menu_index() {
     }'
 }
 
+# make_live_connections DIR - saved NetworkManager connections as a live system
+# has them: Wi-Fi bound to wlan0, an old-style keyfile without the .nmconnection
+# extension, and a loopback connection and a non-connection file to be skipped
+make_live_connections() {
+  local dir=$1
+  mkdir -p "$dir"
+  printf '%s\n' '[connection]' 'id=HomeWiFi' 'uuid=8d2b6c1e-7c1a-4c5e-9d1e-2f3a4b5c6d7e' 'type=wifi' \
+    'interface-name=wlan0' '' '[wifi]' 'mode=infrastructure' 'ssid=HomeWiFi' '' '[wifi-security]' \
+    'key-mgmt=wpa-psk' 'psk=correct horse battery staple' '' '[ipv4]' 'method=auto' >"$dir/HomeWiFi.nmconnection"
+  printf '%s\n' '[connection]' 'id=Office' 'type=ethernet' '' '[ipv4]' 'method=auto' >"$dir/Office"
+  printf '%s\n' '[connection]' 'id=lo' 'type=loopback' >"$dir/lo.nmconnection"
+  echo "not a connection" >"$dir/README"
+  chmod 600 "$dir"/*
+}
+
 # write_config FILE KEY=VALUE... - a settings file with test defaults
 write_config() {
   local file=$1 hash

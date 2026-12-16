@@ -19,6 +19,8 @@ finish() {
 }
 trap finish EXIT
 work=$(mktemp -d)
+# Never the machine's own NetworkManager connections; tests that need some set this
+export GI_LIVE_NM_DIR=$work/no-connections
 
 out=$(bash "$INSTALLER" --help)
 check "--help lists --resume" grep -q -- '--resume' <<<"$out"
@@ -32,7 +34,7 @@ index=$(disk_menu_index "$disk")
 mode=$(if [[ -d /sys/firmware/efi ]]; then echo uefi; else echo bios; fi)
 
 # Guided dry run: disk, GNOME, systemd, user, both passwords, time zone, install
-input=(1 "$index" 5 2 6 2 10 alice 11 pw1 pw1 12 pw2 pw2 13 Europe/Berlin i)
+input=(1 "$index" 5 2 6 2 11 alice 12 pw1 pw1 13 pw2 pw2 14 Europe/Berlin i)
 out=$(printf '%s\n' "${input[@]}" | bash "$INSTALLER" --dry-run 2>&1)
 rc=$?
 check "guided dry run succeeds" test $rc -eq 0
@@ -81,6 +83,26 @@ check "a swap partition needs a size" grep -q 'needs a size of at least 1 GiB' <
 write_config "$work/badswap.conf" "DISK=$disk" SWAP=file
 out=$(bash "$INSTALLER" --config "$work/badswap.conf" --unattended --dry-run 2>&1)
 check "unknown swap types are rejected" grep -q 'Swap must be zram, partition, zram+partition or none' <<<"$out"
+
+# Network, and settings files from before there was a choice
+out=$(bash "$INSTALLER" --config "$work/guided.conf" --unattended --dry-run 2>&1)
+check "network: NetworkManager by default" grep -q 'Network *NetworkManager$' <<<"$out"
+make_live_connections "$work/live-nm"
+out=$(GI_LIVE_NM_DIR=$work/live-nm bash "$INSTALLER" --config "$work/guided.conf" --unattended --dry-run 2>&1)
+check "network: the live system's connections are listed" \
+  grep -q "Network *NetworkManager, with this live system's saved connections: HomeWiFi, Office$" <<<"$out"
+write_config "$work/oldconsole.conf" "DISK=$disk"
+out=$(GI_LIVE_NM_DIR=$work/live-nm bash "$INSTALLER" --config "$work/oldconsole.conf" --unattended --dry-run 2>&1)
+check "network: old console settings keep DHCP" grep -q 'Network *DHCP on wired interfaces (dhcpcd)' <<<"$out"
+write_config "$work/olddesktop.conf" "DISK=$disk" DESKTOP=kde
+out=$(GI_LIVE_NM_DIR=$work/live-nm bash "$INSTALLER" --config "$work/olddesktop.conf" --unattended --dry-run 2>&1)
+check "network: old desktop settings keep NetworkManager, without copying" grep -q 'Network *NetworkManager$' <<<"$out"
+write_config "$work/none.conf" "DISK=$disk" NETWORK=none
+out=$(bash "$INSTALLER" --config "$work/none.conf" --unattended --dry-run 2>&1)
+check "network: none is allowed, with a note" grep -q 'No network is set up' <<<"$out"
+write_config "$work/badnet.conf" "DISK=$disk" NETWORK=wifi
+out=$(bash "$INSTALLER" --config "$work/badnet.conf" --unattended --dry-run 2>&1)
+check "network: unknown values are rejected" grep -q 'Network must be networkmanager, dhcp or none' <<<"$out"
 
 # Validation
 write_config "$work/bad.conf" "DISK=$disk" "HOSTNAME=bad host!" USERNAME=root SWAP_GB=9999 \

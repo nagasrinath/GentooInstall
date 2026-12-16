@@ -8,6 +8,13 @@
   screen that asks for the disk name, a progress screen (steps, "package N of M", elapsed time,
   end of the log), and success and error screens. `--plain` keeps line-by-line questions, which
   are also used on small terminals and without a terminal.
+- A Network setting: NetworkManager (the default, now also for console installs, so Wi-Fi
+  works and `nmtui` is available), simple DHCP on wired interfaces (dhcpcd or
+  systemd-networkd), or none. The live system's saved NetworkManager connections (such as the
+  Wi-Fi joined with `nmtui` for the installation, password included) are copied into the new
+  system, readable by root only and without interface-name bindings, so the network works on
+  the first boot (`NET_COPY`). Settings files and resumed installations from older versions
+  keep their previous network setup (console: DHCP, desktops: NetworkManager) and copy nothing.
 - Swap on zram, the default as on Fedora and Arch: compressed swap in RAM, as large as the RAM
   (at most 8 GiB), zstd, with `zram-generator` (systemd) or `zram-init` (OpenRC). The new
   `SWAP` setting is `zram`, `partition`, `zram+partition` (zram used first) or `none`;
@@ -44,8 +51,8 @@
   Optional packages never stop it; the ones that failed are listed at the end.
 - Passwords are hashed in the live system; only hashes are stored or passed on.
 - `sudo` for `wheel` asks for the password (the old scripts could enable `NOPASSWD`).
-- Console installs on OpenRC use dhcpcd for every interface instead of netifrc with four
-  fixed interface names.
+- Console installs use NetworkManager by default. With the simple DHCP choice, OpenRC uses
+  dhcpcd for every interface instead of netifrc with four fixed interface names.
 - `VIDEO_CARDS` for AMD is `amdgpu radeonsi radeon` (Mesa's radeonsi driver was missing).
 - The repository is downloaded once with `emerge-webrsync` (signature-checked) instead of
   being synced up to four times.
