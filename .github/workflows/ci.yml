@@ -34,3 +34,5 @@ jobs:
         run: sudo bash tests/cli.sh
       - name: Partitioning, mounting, resume and stage3
         run: sudo bash tests/disk.sh
+      - name: Full-screen interface
+        run: sudo bash tests/tui.sh

@@ -48,7 +48,8 @@ The old per-desktop scripts (`GentooInstall-KDE.sh`, `GentooInstall-XFCE.sh`, `G
 
 ## ✨ Features
 
-- **Guided menu** - Every setting is shown, with detected or sensible defaults, and can be changed before anything is written to disk. Problems (missing password, disk too small, invalid host name, ...) are listed and block the installation until fixed.
+- **Full-screen interface** - Every setting on one screen with help next to it, arrow-key navigation, searchable lists for time zone, keyboard and locale, and checks as you type. Problems (missing password, disk too small, invalid host name, ...) are listed and block the installation until fixed. Plain bash: nothing to install on the live system.
+- **Progress screen** - Shows each step, the package being installed (for example "Package 214 of 486"), elapsed time and the end of the log. If something fails, an error screen shows the reason and how to continue.
 - **OpenRC or systemd** - Uses the matching stage3 and profile (for example `desktop/plasma/systemd`) and configures services for the chosen init system
 - **Saved settings and unattended installs** - Save the settings to a file and repeat the installation with `--config FILE --unattended`, with no questions asked
 - **Resume after a failure** - Each step is recorded on the new system; after fixing a problem, `--resume` continues where the installation stopped instead of starting over
@@ -96,7 +97,46 @@ bash gentooinstall.sh
 ```
 
 ### 4. Review the Settings
-The menu shows every setting. Type a number to change one, `s` to save the settings to a file, `i` to install, or `q` to quit:
+The settings screen shows every setting with its current value; help for the highlighted one is on the right, and anything still missing is listed under "To do before installing":
+
+```text
+     Gentoo installer 0.3.0                                     Gentoo Linux, amd64
+    ┌─ Settings ─────────────────────────────────┐┌─ Desktop ──────────────────────┐
+    │   Disk            /dev/nvme0n1 (476.9 GiB) ││ KDE Plasma, GNOME and XFCE     │
+    │   Boot mode       UEFI (detected)          ││ come with a small set of       │
+    │   File system     Btrfs with subvolumes    ││ applications to build on.      │
+    │   Swap            8 GiB                    ││ Console only is a server with  │
+    │ ▶ Desktop         KDE Plasma               ││ SSH enabled.                   │
+    │   Init system     systemd                  ││                                │
+    │   Graphics        amd                      ││ Now: KDE Plasma                │
+    │   Binary packages yes, precompiled         ││                                │
+    │   Host name       gentoo-box               ││                                │
+    │   User name       alice                    ││                                │
+    │   Root password   set                      ││                                │
+    │   User password   set                      ││                                │
+    │   Time zone       Asia/Kolkata             ││                                │
+    │   Keyboard        us                       ││                                │
+    │   Locale          en_US.UTF-8              ││                                │
+    │   Extra packages  (none)                   ││                                │
+    │   Save settings                            ││                                │
+    │   Install         ready                    ││                                │
+    │   Quit                                     ││ Ready to install.              │
+    └────────────────────────────────────────────┘└────────────────────────────────┘
+     Ready to install: choose Install or press i
+     ↑↓ move   Enter change   i install   s save   q quit
+```
+
+| Key | Action |
+|-----|--------|
+| `↑` `↓` (or `j` `k`) | Move |
+| `Enter` | Change the highlighted setting; in lists, choose |
+| typing | Search long lists (time zone, keyboard, locale) |
+| `Esc` | Cancel a change (or clear the search) |
+| `i` | Install: shows the plan, then asks you to type the disk name |
+| `s` | Save the settings to a file |
+| `q` | Quit without changing anything |
+
+On terminals smaller than 80x24, without a terminal, or with `--plain`, the installer asks line by line instead (better with screen readers).
 
 | Setting | Default |
 |---------|---------|
@@ -113,7 +153,34 @@ The menu shows every setting. Type a number to change one, `s` to save the setti
 | Keyboard, locale | `us`, `en_US.UTF-8` |
 | Extra packages | none (any packages to add, for example `app-editors/vim`) |
 
-Before the disk is erased, the installer shows the full plan and asks you to type the disk name.
+Before the disk is erased, the installer shows the full plan and asks you to type the disk name. During the installation the progress screen shows how far it has got:
+
+```text
+     Installing KDE Plasma (systemd) on /dev/nvme0n1         step 14 of 19   0m 02s
+    ┌─ Steps ────────────────────┐┌─ Now ──────────────────────────────────────────┐
+    │ ✔ Partition the disk       ││ Installing KDE Plasma                          │
+    │ ✔ Create file systems      ││                                                │
+    │ ✔ Mount                    ││ Package 214 of 486                             │
+    │ ✔ Stage3 archive           ││ ███████████████░░░░░░░░░░░░░░░░░░░░░ 43%       │
+    │ ✔ Prepare the chroot       ││ kde-plasma/kwin-6.7.6-r1                       │
+    │ ✔ System settings          │└────────────────────────────────────────────────┘
+    │ ✔ Package repository       │┌─ Log ──────────────────────────────────────────┐
+    │ ✔ Portage profile          ││ ==> Profile and Portage settings               │
+    │ ✔ fstab                    ││ ==> Writing /etc/fstab                         │
+    │ ✔ Boot loader              ││ ==> Installing the GRUB boot loader            │
+    │ ✔ Kernel                   ││ ==> Installing the kernel, firmware and initr… │
+    │ ✔ Boot menu                ││ ==> Writing the GRUB menu                      │
+    │ ✔ Update @world            ││ ==> Updating the base system (@world)          │
+    │ ● KDE Plasma               ││ ==> Installing KDE Plasma                      │
+    │ ○ Extra packages           ││   -> emerge x11-base/xorg-server app-admin/su… │
+    │ ○ Services                 ││ >>> Emerging binary (213 of 486) kde-plasma/k… │
+    │ ○ User and passwords       ││ >>> Installing (213 of 486) kde-plasma/kscree… │
+    │ ○ Final checks             ││ >>> Completed (213 of 486) kde-plasma/kscreen… │
+    │ ○ Finish                   ││ >>> Emerging binary (214 of 486) kde-plasma/k… │
+    └────────────────────────────┘└────────────────────────────────────────────────┘
+    
+     Log: /var/log/gentooinstall.log   Ctrl-C stops; --resume continues
+```
 
 > ⚠️ **Note**: NVIDIA driver support has not been tested yet. Use at your own risk.
 
@@ -126,6 +193,7 @@ Before the disk is erased, the installer shows the full plan and asks you to typ
     --unattended    Install without any questions (erases the disk without asking)
     --dry-run       Go through the settings, show the plan and save them; change nothing
     --resume        Continue an installation that stopped, after fixing the cause
+    --plain         Line-by-line questions instead of the full-screen interface
 ```
 
 ### Unattended Installs

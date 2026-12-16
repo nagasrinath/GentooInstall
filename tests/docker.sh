@@ -6,7 +6,8 @@
 #   tests/docker.sh lint                          shellcheck and shfmt
 #   tests/docker.sh cli                           menu, settings and validation
 #   tests/docker.sh disk                          partitioning, mounting, resume, stage3
-#   tests/docker.sh all                           the three above
+#   tests/docker.sh tui                           the full-screen interface
+#   tests/docker.sh all                           the four above
 #   tests/docker.sh install [install.sh options]  full installation (slow under emulation)
 #   tests/docker.sh packages INIT COMBO...        package resolution, see packages.sh
 set -euo pipefail
@@ -20,7 +21,7 @@ set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
 apt-get install -y -qq openssl util-linux fdisk parted dosfstools btrfs-progs e2fsprogs \
-  curl xz-utils gnupg dirmngr ca-certificates $* >/dev/null
+  curl xz-utils gnupg dirmngr ca-certificates python3 tzdata $* >/dev/null
 mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/shm /dev/pts
 mount -t tmpfs -o nosuid,nodev,noexec shm /dev/shm
@@ -51,10 +52,12 @@ case $suite in
   lint) lint ;;
   cli) linux "" cli.sh ;;
   disk) linux "" disk.sh ;;
+  tui) linux "" tui.sh ;;
   all)
     lint
     linux "" cli.sh
     linux "" disk.sh
+    linux "" tui.sh
     ;;
   install) linux "qemu-system-x86 ovmf" install.sh "$@" ;;
   packages)
@@ -63,7 +66,7 @@ case $suite in
     docker run --rm --platform linux/amd64 -v "$REPO":/src:ro "$image" bash /src/tests/packages.sh "$@"
     ;;
   *)
-    sed -n '2,13p' "$0"
+    sed -n '2,14p' "$0"
     exit 2
     ;;
 esac

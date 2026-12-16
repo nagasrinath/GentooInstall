@@ -45,6 +45,14 @@ readonly -a MENU_ITEMS=(DISK BOOT_MODE FILESYSTEM SWAP_GB DESKTOP INIT GPU BINPK
   HOSTNAME USERNAME ROOT_PASSWORD_HASH USER_PASSWORD_HASH TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES)
 
 # --noreplace: a step repeated by --resume skips packages that are already installed
+# Rules for the settings that are typed in
+readonly RE_HOST='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+readonly RE_USER='^[a-z_][a-z0-9_-]{0,31}$'
+readonly RE_TZ='^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$'
+readonly RE_KEYMAP='^[A-Za-z0-9_.-]+$'
+readonly RE_LOCALE='^[A-Za-z0-9_@.-]+$'
+readonly RE_ATOM='^[A-Za-z0-9<>=~@][A-Za-z0-9@<>=~*/:._+-]*$'
+
 readonly -a EMERGE_OPTS=(--ask=n --quiet-build=y --backtrack=300 --noreplace
   --autounmask=y --autounmask-write=y --autounmask-continue=y)
 
@@ -53,7 +61,7 @@ declare -a DE_REQUIRED=() DE_OPTIONAL=() VERIFY_FAILED=()
 DE_NAME="" DM=""
 
 OPT_CONFIG="" OPT_DESKTOP="" OPT_INIT=""
-OPT_UNATTENDED=0 OPT_DRY_RUN=0 OPT_RESUME=0 OPT_IN_CHROOT=0
+OPT_UNATTENDED=0 OPT_DRY_RUN=0 OPT_RESUME=0 OPT_IN_CHROOT=0 OPT_PLAIN=0
 RESUMABLE=0    # 1 once the disk holds an installation that --resume can continue
 ROOT_PREFIX="" # "$TARGET" on the live system, "" inside the chroot
 LOG_FILE="" WARN_FILE=""
@@ -80,6 +88,7 @@ warn() {
   if [[ -n $WARN_FILE ]]; then printf '%s\n' "$*" >>"$WARN_FILE"; fi
 }
 die() {
+  LAST_ERROR=$*
   printf '%sERROR:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2
   exit 1
 }
@@ -91,13 +100,22 @@ on_err() {
 
 on_exit() {
   local rc=$?
-  if ((rc == 0 || OPT_IN_CHROOT)); then return 0; fi
-  if ((RESUMABLE)); then
-    printf '\n%sThe installation stopped before it finished.%s\n' "$C_RED" "$C_RESET" >&2
-    if [[ -n $LOG_FILE ]]; then printf 'Full log: %s\n' "$LOG_FILE" >&2; fi
-    printf 'Fix the problem shown above, then continue where it stopped with:\n  %s --resume\n' \
-      "$SCRIPT_CMD" >&2
-  fi
+  if ((OPT_IN_CHROOT)); then return 0; fi
+  progress_stop
+  if ((rc != 0 && TUI_ACTIVE && RESUMABLE)); then tui_error_screen "$rc"; fi
+  tui_stop
+  if ((rc == 0)); then return 0; fi
+  {
+    # The full-screen interface hid the error or sent it only to the log
+    if ((TUI_USED)); then
+      if ((rc == 130)); then echo "The installation was stopped."; else last_errors; fi
+    fi
+    if ((RESUMABLE)); then
+      printf '\n%sThe installation stopped before it finished.%s\n' "$C_RED" "$C_RESET"
+      if [[ -n $LOG_FILE ]]; then printf 'Full log: %s\n' "$LOG_FILE"; fi
+      printf 'Fix the problem shown above, then continue where it stopped with:\n  %s --resume\n' "$SCRIPT_CMD"
+    fi
+  } | if ((TUI_USED)); then tee /dev/tty >&2; else cat >&2; fi
 }
 
 trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
@@ -265,8 +283,18 @@ detect_boot_mode() {
 }
 
 # Prefers AMD, then Intel, then NVIDIA (the NVIDIA path is untested), so hybrid
-# laptops get the GPU that works without the proprietary driver.
+# laptops get the GPU that works without the proprietary driver. The result is
+# kept in DETECTED_GPU, because the settings screen asks for it on every redraw.
+DETECTED_GPU=""
 detect_gpu() {
+  if [[ -n $DETECTED_GPU ]]; then
+    echo "$DETECTED_GPU"
+    return 0
+  fi
+  probe_gpu
+}
+
+probe_gpu() {
   local dev vendor amd=0 intel=0 nvidia=0
   for dev in /sys/bus/pci/devices/*; do
     [[ -r $dev/class && -r $dev/vendor ]] || continue
@@ -318,6 +346,7 @@ build_jobs() {
 }
 
 set_defaults() {
+  DETECTED_GPU=$(probe_gpu)
   CFG=(
     [DISK]=""
     [BOOT_MODE]=$(detect_boot_mode)
@@ -394,28 +423,34 @@ disk_in_use() {
   return 1
 }
 
-select_disk() {
-  local name type ro size model note reply i
-  local -a values=() labels=()
+# Fills DISK_VALUES and DISK_LABELS with the disks one can install to.
+list_disks() {
+  local name type ro size model note
+  DISK_VALUES=() DISK_LABELS=()
   while read -r name type ro size model; do
     case $type in disk | loop) ;; *) continue ;; esac
     if [[ $ro != 0 || $size == 0 || $name == /dev/zram* || $name == /dev/ram* ]]; then continue; fi
     note=""
     if disk_in_use "$name"; then note="  [in use]"; fi
-    values+=("$name")
-    labels+=("$(printf '%-16s %11s  %s%s' "$name" "$(human_size "$size")" "${model:-}" "$note")")
+    DISK_VALUES+=("$name")
+    DISK_LABELS+=("$(printf '%-16s %11s  %s%s' "$name" "$(human_size "$size")" "${model:-}" "$note")")
   done < <(lsblk -dnpb -o NAME,TYPE,RO,SIZE,MODEL)
-  if ((${#values[@]} == 0)); then
+}
+
+select_disk() {
+  local reply i
+  list_disks
+  if ((${#DISK_VALUES[@]} == 0)); then
     echo "No disks found."
     return 0
   fi
   printf '\nDisk to install to (everything on it will be erased):\n'
-  for i in "${!values[@]}"; do printf '  %d) %s\n' $((i + 1)) "${labels[i]}"; done
+  for i in "${!DISK_VALUES[@]}"; do printf '  %d) %s\n' $((i + 1)) "${DISK_LABELS[i]}"; done
   while true; do
-    read -r -p "Choice [1-${#values[@]}, Enter keeps the current one]: " reply || die "No input (end of file)."
+    read -r -p "Choice [1-${#DISK_VALUES[@]}, Enter keeps the current one]: " reply || die "No input (end of file)."
     if [[ -z $reply ]]; then return 0; fi
-    if [[ $reply =~ ^[0-9]+$ ]] && ((reply >= 1 && reply <= ${#values[@]})); then
-      CFG[DISK]=${values[reply - 1]}
+    if [[ $reply =~ ^[0-9]+$ ]] && ((reply >= 1 && reply <= ${#DISK_VALUES[@]})); then
+      CFG[DISK]=${DISK_VALUES[reply - 1]}
       return 0
     fi
     echo "Enter one of the numbers above."
@@ -431,16 +466,53 @@ valid_hash() {
   [[ $1 =~ $re ]]
 }
 
+# The problem with one typed-in setting, if any (no output when it is fine).
+# Used for the whole configuration and by the full-screen editor on Enter.
+field_problem() {
+  local key=$1 value=$2 item
+  local -a items=()
+  case $key in
+    SWAP_GB)
+      if [[ ! $value =~ ^[0-9]{1,4}$ ]]; then echo "Swap size must be a whole number of GiB (0 for none)"; fi
+      ;;
+    HOSTNAME)
+      if [[ ! $value =~ $RE_HOST ]]; then echo "Host name may only use letters, digits and '-' (up to 63)"; fi
+      ;;
+    USERNAME)
+      if [[ -z $value ]]; then
+        echo "Set a user name"
+      elif [[ ! $value =~ $RE_USER || $value == root ]]; then
+        echo "User name must be lowercase letters, digits, '_' or '-', and not root"
+      fi
+      ;;
+    TIMEZONE)
+      if [[ ! $value =~ $RE_TZ ]]; then
+        echo "Time zone '$value' is not valid"
+      elif [[ -d /usr/share/zoneinfo && ! -f /usr/share/zoneinfo/$value ]]; then
+        echo "Unknown time zone '$value'"
+      fi
+      ;;
+    KEYMAP)
+      if [[ ! $value =~ $RE_KEYMAP ]]; then echo "Keyboard layout '$value' is not valid"; fi
+      ;;
+    LOCALE)
+      if [[ ! $value =~ $RE_LOCALE || $value != *UTF-8* ]]; then
+        echo "Locale must be a UTF-8 locale such as en_US.UTF-8"
+      fi
+      ;;
+    EXTRA_PACKAGES)
+      read -ra items <<<"$value"
+      for item in "${items[@]}"; do
+        if [[ ! $item =~ $RE_ATOM ]]; then echo "'$item' is not a package name"; fi
+      done
+      ;;
+  esac
+}
+
 # Problems that block the installation, one per line.
 config_problems() {
   local -a p=()
-  local disk=${CFG[DISK]} swap=${CFG[SWAP_GB]} tz=${CFG[TIMEZONE]} item
-  local re_host='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
-  local re_user='^[a-z_][a-z0-9_-]{0,31}$'
-  local re_tz='^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$'
-  local re_keymap='^[A-Za-z0-9_.-]+$'
-  local re_locale='^[A-Za-z0-9_@.-]+$'
-  local re_atom='^[A-Za-z0-9<>=~@][A-Za-z0-9@<>=~*/:._+-]*$'
+  local disk=${CFG[DISK]} swap=${CFG[SWAP_GB]} key line
 
   if [[ -z $disk ]]; then
     p+=("Choose the disk to install to")
@@ -451,17 +523,15 @@ config_problems() {
   fi
   if ! is_one_of "${CFG[BOOT_MODE]}" uefi bios; then p+=("Boot mode must be uefi or bios"); fi
   if ! is_one_of "${CFG[FILESYSTEM]}" ext4 btrfs; then p+=("File system must be ext4 or btrfs"); fi
-  if [[ ! $swap =~ ^[0-9]{1,4}$ ]]; then p+=("Swap size must be a whole number of GiB (0 for none)"); fi
   if ! is_one_of "${CFG[DESKTOP]}" kde gnome xfce console; then p+=("Desktop must be kde, gnome, xfce or console"); fi
   if ! is_one_of "${CFG[INIT]}" openrc systemd; then p+=("Init system must be openrc or systemd"); fi
   if ! is_one_of "${CFG[GPU]}" amd intel nvidia other; then p+=("Graphics must be amd, intel, nvidia or other"); fi
   if ! is_one_of "${CFG[BINPKG]}" yes no; then p+=("Binary packages must be yes or no"); fi
-  if [[ ! ${CFG[HOSTNAME]} =~ $re_host ]]; then p+=("Host name may only use letters, digits and '-' (up to 63)"); fi
-  if [[ -z ${CFG[USERNAME]} ]]; then
-    p+=("Set a user name")
-  elif [[ ! ${CFG[USERNAME]} =~ $re_user || ${CFG[USERNAME]} == root ]]; then
-    p+=("User name must be lowercase letters, digits, '_' or '-', and not root")
-  fi
+  for key in SWAP_GB HOSTNAME USERNAME TIMEZONE KEYMAP LOCALE EXTRA_PACKAGES; do
+    while IFS= read -r line; do
+      if [[ -n $line ]]; then p+=("$line"); fi
+    done < <(field_problem "$key" "${CFG[$key]}")
+  done
   if [[ -z ${CFG[ROOT_PASSWORD_HASH]} ]]; then
     p+=("Set the root password")
   elif ! valid_hash "${CFG[ROOT_PASSWORD_HASH]}"; then
@@ -472,20 +542,6 @@ config_problems() {
   elif ! valid_hash "${CFG[USER_PASSWORD_HASH]}"; then
     p+=("USER_PASSWORD_HASH is not a valid password hash")
   fi
-  if [[ ! $tz =~ $re_tz ]]; then
-    p+=("Time zone '$tz' is not valid")
-  elif [[ -d /usr/share/zoneinfo && ! -f /usr/share/zoneinfo/$tz ]]; then
-    p+=("Unknown time zone '$tz'")
-  fi
-  if [[ ! ${CFG[KEYMAP]} =~ $re_keymap ]]; then p+=("Keyboard layout '${CFG[KEYMAP]}' is not valid"); fi
-  if [[ ! ${CFG[LOCALE]} =~ $re_locale || ${CFG[LOCALE]} != *UTF-8* ]]; then
-    p+=("Locale must be a UTF-8 locale such as en_US.UTF-8")
-  fi
-  local -a extra=()
-  read -ra extra <<<"${CFG[EXTRA_PACKAGES]}"
-  for item in "${extra[@]}"; do
-    if [[ ! $item =~ $re_atom ]]; then p+=("'$item' is not a package name"); fi
-  done
 
   if [[ -b $disk && $swap =~ ^[0-9]{1,4}$ ]]; then
     local disk_mib need_mib efi_mib=1 min_root
@@ -676,6 +732,1067 @@ run_menu() {
 }
 
 # ---------------------------------------------------------------------------
+# Full-screen interface
+#
+# Plain bash and terminal escape codes, so it works on any live system without
+# dialog, curses or anything else to install. It is used on terminals of at
+# least 80x24; --plain (or no terminal) keeps the line-based prompts above,
+# which also suit screen readers. Everything is drawn into $TB and written to
+# the terminal in one go; keys are read from /dev/tty, so the installation's
+# output can go to the log while the progress screen is shown.
+# ---------------------------------------------------------------------------
+
+UI=plain
+TUI_ACTIVE=0 TUI_USED=0 TUI_ROWS=24 TUI_COLS=80 TUI_POS=0 TUI_STTY="" TUI_RESIZED=0 TUI_CHOICE=0
+TB="" TUI_BG="" TUI_BG_FRAME="" TUI_BG_SIZE=""
+PROGRESS_PID="" INSTALL_START=0 LOG_START=0 LAST_ERROR="" UNFINISHED=0
+declare -a DISK_VALUES=() DISK_LABELS=() PROG_TITLES=() PROG_LABELS=()
+readonly T_RESET=$'\e[0m' T_BOLD=$'\e[1m' T_DIM=$'\e[2m' T_REV=$'\e[7m' T_ACCENT=$'\e[35m' \
+  T_RED=$'\e[31m' T_GREEN=$'\e[32m' T_YELLOW=$'\e[33m' T_BAR=$'\e[1;37;45m' \
+  T_BAR_RED=$'\e[1;37;41m'
+
+# Whether the full-screen interface can be used here.
+tui_possible() {
+  local rows=0 cols=0
+  if [[ ! -t 0 || ! -t 1 || -z ${TERM:-} || $TERM == dumb ]]; then return 1; fi
+  read -r rows cols < <(stty size </dev/tty 2>/dev/null || echo "0 0")
+  if ((rows >= 24 && cols >= 80)); then return 0; fi
+  return 1
+}
+
+# Box and marker characters: Unicode on UTF-8 terminals (the Linux console's
+# font lacks a few, so it gets its own set), ASCII otherwise.
+tui_glyphs() {
+  if [[ $(locale charmap 2>/dev/null || true) != UTF-8 ]]; then
+    G_H=- G_V='|' G_TL=+ G_TR=+ G_BL=+ G_BR=+ G_SEL='>' G_OK='*' G_NOW='>' G_TODO='-'
+    G_FULL='#' G_EMPTY='.' G_DOT='*' G_ELL='~' G_UPDOWN='Up/Down' G_LR='Left/Right'
+  elif [[ $TERM == linux ]]; then
+    G_H=─ G_V=│ G_TL=┌ G_TR=┐ G_BL=└ G_BR=┘ G_SEL=► G_OK=√ G_NOW=• G_TODO=○
+    G_FULL=█ G_EMPTY=░ G_DOT=• G_ELL='~' G_UPDOWN=↑↓ G_LR=←→
+  else
+    G_H=─ G_V=│ G_TL=┌ G_TR=┐ G_BL=└ G_BR=┘ G_SEL=▶ G_OK=✔ G_NOW=● G_TODO=○
+    G_FULL=█ G_EMPTY=░ G_DOT=• G_ELL=… G_UPDOWN=↑↓ G_LR=←→
+  fi
+}
+
+tui_size() {
+  local rows=0 cols=0
+  read -r rows cols < <(stty size </dev/tty 2>/dev/null || echo "0 0")
+  if ((rows > 0 && cols > 0)); then TUI_ROWS=$rows TUI_COLS=$cols; fi
+}
+
+tui_start() {
+  if ((TUI_ACTIVE)); then return 0; fi
+  TUI_USED=1
+  tui_glyphs
+  TUI_STTY=$(stty -g </dev/tty 2>/dev/null || true)
+  stty -echo </dev/tty 2>/dev/null || true # keys pressed while busy are not echoed
+  printf '\e[?1049h\e[?25l\e[H\e[2J' >/dev/tty
+  TUI_ACTIVE=1
+  trap 'TUI_RESIZED=1' WINCH
+  tui_size
+}
+
+tui_stop() {
+  if ((TUI_ACTIVE == 0)); then return 0; fi
+  TUI_ACTIVE=0
+  # The Linux console has no alternate screen, so clear it instead
+  if [[ $TERM == linux ]]; then printf '\e[0m\e[H\e[2J' >/dev/tty; fi
+  printf '\e[0m\e[?25h\e[?1049l' >/dev/tty
+  if [[ -n $TUI_STTY ]]; then stty "$TUI_STTY" </dev/tty 2>/dev/null || true; fi
+}
+
+# Throws away keys pressed while the installer was busy.
+tui_drain() {
+  while IFS= read -rsn1 -t 0.01 _ </dev/tty 2>/dev/null; do :; done
+}
+
+# tui_key VAR - waits for a key. Special keys are named UP DOWN LEFT RIGHT HOME
+# END PGUP PGDN DELETE ENTER ESC BACKSPACE TAB CTRL_U RESIZE; others are
+# returned as the character typed.
+tui_key() {
+  local -n __key=$1
+  local c="" rest="" more=""
+  TUI_RESIZED=0
+  if ! IFS= read -rsn1 c </dev/tty; then
+    if ((TUI_RESIZED)); then
+      __key=RESIZE
+      return 0
+    fi
+    die "No input from the terminal."
+  fi
+  case $c in
+    $'\e')
+      IFS= read -rsn1 -t 0.05 rest </dev/tty || true
+      if [[ $rest != '[' && $rest != O ]]; then
+        __key=ESC
+        return 0
+      fi
+      while IFS= read -rsn1 -t 0.05 c </dev/tty; do
+        more+=$c
+        if [[ $c == [A-Za-z~] ]]; then break; fi
+      done
+      case $rest$more in
+        '[A' | OA) __key=UP ;;
+        '[B' | OB) __key=DOWN ;;
+        '[C' | OC) __key=RIGHT ;;
+        '[D' | OD) __key=LEFT ;;
+        '[H' | OH | '[1~' | '[7~') __key=HOME ;;
+        '[F' | OF | '[4~' | '[8~') __key=END ;;
+        '[5~') __key=PGUP ;;
+        '[6~') __key=PGDN ;;
+        '[3~') __key=DELETE ;;
+        *) __key=UNKNOWN ;;
+      esac
+      ;;
+    '') __key=ENTER ;;
+    $'\x7f' | $'\b') __key=BACKSPACE ;;
+    $'\t') __key=TAB ;;
+    $'\x15') __key=CTRL_U ;;
+    *) __key=$c ;;
+  esac
+}
+
+tb_reset() { TB=$'\e[0m\e[H\e[2J'; }
+tb_at() { TB+=$'\e['"$1;$2H$3"; } # tb_at ROW COL TEXT
+tb_flush() { printf '%s' "$TB" >/dev/tty; }
+
+# fit VAR TEXT WIDTH - TEXT cut or padded to exactly WIDTH characters
+fit() {
+  local -n __fit=$1
+  local text=$2 width=$3
+  if ((width <= 0)); then
+    __fit=""
+    return 0
+  fi
+  if ((${#text} > width)); then text=${text:0:width-1}$G_ELL; fi
+  printf -v __fit '%s%*s' "$text" $((width - ${#text})) ''
+}
+
+# wrap ARRAY TEXT WIDTH - word-wraps TEXT; newlines in TEXT start new lines
+wrap() {
+  local -n __lines=$1
+  local text=$2 width=$3 para line word
+  local -a words=()
+  __lines=()
+  while IFS= read -r para || [[ -n $para ]]; do
+    read -ra words <<<"$para"
+    line=""
+    for word in "${words[@]}"; do
+      while ((${#word} > width)); do
+        if [[ -n $line ]]; then
+          __lines+=("$line")
+          line=""
+        fi
+        __lines+=("${word:0:width}")
+        word=${word:width}
+      done
+      if [[ -z $line ]]; then
+        line=$word
+      elif ((${#line} + 1 + ${#word} <= width)); then
+        line+=" $word"
+      else
+        __lines+=("$line")
+        line=$word
+      fi
+    done
+    __lines+=("$line")
+  done <<<"$text"
+}
+
+# tb_box ROW COL HEIGHT WIDTH [TITLE] [COLOR]
+tb_box() {
+  local r=$1 c=$2 h=$3 w=$4 title=${5:-} color=${6:-} line inner i t=""
+  printf -v line '%*s' $((w - 2)) ''
+  inner=$line
+  line=${line// /$G_H}
+  if [[ -n $title ]]; then
+    t=" $title "
+    if ((${#t} > w - 4)); then t=${t:0:w-4}; fi
+    tb_at "$r" "$c" "$color$G_TL$G_H$T_RESET$T_BOLD$t$T_RESET$color${line:${#t}+1}$G_TR$T_RESET"
+  else
+    tb_at "$r" "$c" "$color$G_TL$line$G_TR$T_RESET"
+  fi
+  for ((i = 1; i < h - 1; i++)); do
+    tb_at $((r + i)) "$c" "$color$G_V$T_RESET$inner$color$G_V$T_RESET"
+  done
+  tb_at $((r + h - 1)) "$c" "$color$G_BL$line$G_BR$T_RESET"
+}
+
+# A full-width bar on row ROW: TEXT on the left, RIGHT on the right
+tb_bar() { # tb_bar ROW COLOR TEXT [RIGHT]
+  local left right=${4:-}
+  fit left "$3" $((TUI_COLS - ${#right}))
+  tb_at "$1" 1 "$2$left$right$T_RESET"
+}
+
+# Draws the screen behind a dialog. It is drawn once and reused while the
+# dialog is open, so typing in a dialog stays quick.
+tui_background() {
+  local frame
+  tb_reset
+  if [[ -z $TUI_BG ]]; then return 0; fi
+  if [[ -z $TUI_BG_FRAME || $TUI_BG_SIZE != "$TUI_ROWS:$TUI_COLS" ]]; then
+    frame=$TB
+    TB=""
+    "$TUI_BG"
+    TUI_BG_FRAME=$TB TUI_BG_SIZE="$TUI_ROWS:$TUI_COLS"
+    TB=$frame
+  fi
+  TB+=$TUI_BG_FRAME
+}
+
+# Centre a dialog of HEIGHT x WIDTH; sets DR and DC to its top left corner and
+# blanks a one-column margin so the screen behind it does not touch its frame.
+tui_centre() {
+  local i
+  DR=$(((TUI_ROWS - $1) / 2 + 1))
+  DC=$(((TUI_COLS - $2) / 2 + 1))
+  for ((i = 0; i < $1; i++)); do
+    if ((DC > 1)); then tb_at $((DR + i)) $((DC - 1)) " "; fi
+    if ((DC + $2 <= TUI_COLS)); then tb_at $((DR + i)) $((DC + $2)) " "; fi
+  done
+}
+
+# tui_dialog TITLE TEXT COLOR DEFAULT BUTTON... - message with buttons. Sets
+# TUI_CHOICE to the index of the button chosen, -1 for Esc.
+tui_dialog() {
+  local title=$1 text=$2 color=$3 sel=$4 key w h i row line label buttons pad maxh
+  shift 4
+  local -a names=("$@") help=()
+  while true; do
+    tui_size
+    w=$((TUI_COLS - 6))
+    if ((w > 74)); then w=74; fi
+    wrap help "$text" $((w - 4))
+    maxh=$((TUI_ROWS - 7))
+    if ((${#help[@]} > maxh)); then help=("${help[@]:0:maxh}"); fi
+    h=$((${#help[@]} + 6))
+    tui_background
+    tui_centre "$h" "$w"
+    tb_box "$DR" "$DC" "$h" "$w" "$title" "$color"
+    row=$((DR + 1))
+    for line in "${help[@]}"; do
+      tb_at "$row" $((DC + 2)) "$line"
+      row=$((row + 1))
+    done
+    buttons="" pad=0
+    for i in "${!names[@]}"; do
+      label="[ ${names[i]} ]"
+      pad=$((pad + ${#label} + 3))
+      if ((i == sel)); then buttons+="$T_REV$label$T_RESET   "; else buttons+="$label   "; fi
+    done
+    tb_at $((DR + h - 3)) $((DC + (w - pad + 3) / 2)) "$buttons"
+    tb_at $((DR + h - 2)) $((DC + 2)) "$T_DIM$G_LR choose   Enter confirm   Esc cancel$T_RESET"
+    tb_flush
+    tui_key key
+    case $key in
+      LEFT | h) sel=$(((sel - 1 + ${#names[@]}) % ${#names[@]})) ;;
+      RIGHT | l | TAB) sel=$(((sel + 1) % ${#names[@]})) ;;
+      ENTER | ' ')
+        TUI_CHOICE=$sel
+        return 0
+        ;;
+      ESC)
+        TUI_CHOICE=-1
+        return 0
+        ;;
+      *)
+        for i in "${!names[@]}"; do
+          if ((${#key} == 1)) && [[ ${names[i]:0:1} == "${key^^}" || ${names[i]:0:1} == "${key,,}" ]]; then
+            TUI_CHOICE=$i
+            return 0
+          fi
+        done
+        ;;
+    esac
+  done
+}
+
+tui_message() { # tui_message TITLE TEXT [COLOR]
+  tui_dialog "$1" "$2" "${3:-$T_ACCENT}" 0 OK
+}
+
+tui_confirm() { # tui_confirm TITLE TEXT YES NO [DEFAULT(yes|no)] - true for YES
+  local sel=0
+  if [[ ${5:-yes} == no ]]; then sel=1; fi
+  tui_dialog "$1" "$2" "$T_ACCENT" "$sel" "$3" "$4"
+  if ((TUI_CHOICE == 0)); then return 0; fi
+  return 1
+}
+
+# tui_select VAR TITLE TEXT value:label... - list picker. Lists of more than
+# eight entries can be searched by typing. Returns 1 when cancelled.
+tui_select() {
+  local -n __sel=$1
+  local title=$2 text=$3 item key filter="" cur=-1 pos top=0 i n w h list_h hn search=0 row line mark idx vi
+  shift 3
+  local -a values=() labels=() shown=() help=()
+  for item in "$@"; do
+    values+=("${item%%:*}")
+    labels+=("${item#*:}")
+  done
+  if ((${#values[@]} > 8)); then search=1; fi
+  for i in "${!values[@]}"; do
+    if [[ ${values[i]} == "$__sel" ]]; then cur=$i; fi
+  done
+  while true; do
+    shown=()
+    for i in "${!values[@]}"; do
+      if [[ -z $filter || ${labels[i],,} == *"${filter,,}"* ]]; then shown+=("$i"); fi
+    done
+    n=${#shown[@]} pos=0
+    for i in "${!shown[@]}"; do
+      if ((shown[i] == cur)); then pos=$i; fi
+    done
+    if ((n > 0)); then cur=${shown[pos]}; fi
+
+    tui_size
+    w=$((TUI_COLS - 6))
+    if ((w > 78)); then w=78; fi
+    wrap help "$text" $((w - 4))
+    hn=${#help[@]}
+    list_h=$((TUI_ROWS - 6 - hn - (hn > 0) - search * 2))
+    if ((list_h > n)); then list_h=$n; fi
+    if ((list_h < 1)); then list_h=1; fi
+    h=$((4 + hn + (hn > 0) + search * 2 + list_h))
+    if ((pos < top)); then top=$pos; fi
+    if ((pos >= top + list_h)); then top=$((pos - list_h + 1)); fi
+    if ((top > n - list_h)); then top=$((n - list_h)); fi
+    if ((top < 0)); then top=0; fi
+
+    tui_background
+    tui_centre "$h" "$w"
+    tb_box "$DR" "$DC" "$h" "$w" "$title" "$T_ACCENT"
+    row=$((DR + 1))
+    for line in "${help[@]}"; do
+      tb_at "$row" $((DC + 2)) "$line"
+      row=$((row + 1))
+    done
+    if ((hn)); then row=$((row + 1)); fi
+    if ((search)); then
+      fit line "Search: $filter" $((w - 4))
+      tb_at "$row" $((DC + 2)) "$T_BOLD$line$T_RESET"
+      row=$((row + 2))
+    fi
+    for ((i = 0; i < list_h; i++)); do
+      idx=$((top + i))
+      if ((idx < n)); then
+        vi=${shown[idx]}
+        mark="  "
+        if [[ ${values[vi]} == "$__sel" ]]; then mark="$G_DOT "; fi
+        if ((idx == pos)); then
+          fit line "$G_SEL $mark${labels[vi]}" $((w - 4))
+          tb_at $((row + i)) $((DC + 2)) "$T_REV$line$T_RESET"
+        else
+          fit line "  $mark${labels[vi]}" $((w - 4))
+          tb_at $((row + i)) $((DC + 2)) "$line"
+        fi
+      elif ((n == 0 && i == 0)); then
+        tb_at $((row + i)) $((DC + 2)) "${T_YELLOW}No match for '$filter'$T_RESET"
+      fi
+    done
+    line="$G_UPDOWN move   Enter choose   Esc cancel"
+    if ((search)); then line+="   type to search"; fi
+    tb_at $((DR + h - 2)) $((DC + 2)) "$T_DIM$line$T_RESET"
+    tb_flush
+
+    tui_key key
+    case $key in
+      UP) if ((pos > 0)); then cur=${shown[pos - 1]}; fi ;;
+      DOWN) if ((pos < n - 1)); then cur=${shown[pos + 1]}; fi ;;
+      PGUP) if ((n)); then cur=${shown[pos > list_h ? pos - list_h : 0]}; fi ;;
+      PGDN) if ((n)); then cur=${shown[pos + list_h < n ? pos + list_h : n - 1]}; fi ;;
+      HOME) if ((n)); then cur=${shown[0]}; fi ;;
+      END) if ((n)); then cur=${shown[n - 1]}; fi ;;
+      ENTER)
+        if ((n)); then
+          __sel=${values[cur]}
+          return 0
+        fi
+        ;;
+      ESC)
+        if [[ -z $filter ]]; then return 1; fi
+        filter=""
+        ;;
+      BACKSPACE) filter=${filter%?} ;;
+      CTRL_U) filter="" ;;
+      RESIZE | LEFT | RIGHT | TAB | DELETE | UNKNOWN) ;;
+      *)
+        if ((search)) && ((${#key} == 1)); then
+          filter+=$key
+        elif [[ $key == k ]] && ((pos > 0)); then
+          cur=${shown[pos - 1]}
+        elif [[ $key == j ]] && ((pos < n - 1)); then
+          cur=${shown[pos + 1]}
+        elif [[ $key == q ]]; then
+          return 1
+        fi
+        ;;
+    esac
+  done
+}
+
+# tui_input VAR TITLE TEXT [MASK] [SETTING] [ERROR] - one-line text field. On
+# Enter the value is checked with field_problem SETTING. Returns 1 for Esc.
+tui_input() {
+  local -n __in=$1
+  local title=$2 text=$3 mask=${4:-0} setting=${5:-} error=${6:-} value=$__in key w h fw row line shown maxh
+  local -a help=() err=()
+  while true; do
+    tui_size
+    w=$((TUI_COLS - 6))
+    if ((w > 78)); then w=78; fi
+    wrap help "$text" $((w - 4))
+    err=()
+    if [[ -n $error ]]; then wrap err "$error" $((w - 4)); fi
+    maxh=$((TUI_ROWS - 8 - ${#err[@]}))
+    if ((${#help[@]} > maxh)); then help=("${help[@]:0:maxh}"); fi
+    h=$((${#help[@]} + ${#err[@]} + 6))
+    tui_background
+    tui_centre "$h" "$w"
+    tb_box "$DR" "$DC" "$h" "$w" "$title" "$T_ACCENT"
+    row=$((DR + 1))
+    for line in "${help[@]}"; do
+      tb_at "$row" $((DC + 2)) "$line"
+      row=$((row + 1))
+    done
+    fw=$((w - 6))
+    shown=$value
+    if ((mask)); then shown=${value//?/$G_DOT}; fi
+    if ((${#shown} > fw - 1)); then shown=${shown:${#shown}-fw+1}; fi
+    fit line "${shown}_" "$fw"
+    tb_at $((row + 1)) $((DC + 2)) "$T_ACCENT$G_SEL$T_RESET $T_REV$line$T_RESET"
+    row=$((row + 3))
+    for line in "${err[@]}"; do
+      tb_at "$row" $((DC + 2)) "$T_RED$line$T_RESET"
+      row=$((row + 1))
+    done
+    tb_at $((DR + h - 2)) $((DC + 2)) "${T_DIM}Enter accept   Esc cancel   Ctrl-U clear$T_RESET"
+    tb_flush
+
+    tui_key key
+    case $key in
+      ENTER)
+        error=""
+        if [[ -n $setting ]]; then
+          error=$(field_problem "$setting" "$value")
+          error=${error%%$'\n'*}
+        fi
+        if [[ -z $error ]]; then
+          __in=$value
+          return 0
+        fi
+        ;;
+      ESC) return 1 ;;
+      BACKSPACE) value=${value%?} error="" ;;
+      CTRL_U) value="" error="" ;;
+      UP | DOWN | LEFT | RIGHT | HOME | END | PGUP | PGDN | DELETE | TAB | RESIZE | UNKNOWN) ;;
+      *)
+        if ((${#key} == 1)) && [[ $key == [[:print:]] ]]; then
+          value+=$key
+          error=""
+        fi
+        ;;
+    esac
+  done
+}
+
+# tui_password VAR WHO - asks twice and stores the SHA-512 crypt hash
+tui_password() {
+  local -n __pw=$1
+  local who=$2 p1 p2 error=""
+  while true; do
+    p1=""
+    tui_input p1 "Password for $who" "New password for $who. Only a hash of it is kept." 1 "" "$error" || return 1
+    if [[ -z $p1 ]]; then
+      error="The password cannot be empty."
+      continue
+    fi
+    p2=""
+    tui_input p2 "Password for $who" "Type the same password again." 1 || return 1
+    if [[ $p1 == "$p2" ]]; then break; fi
+    error="The two passwords did not match. Try again."
+  done
+  __pw=$(printf '%s\n' "$p1" | openssl passwd -6 -stdin) || die "Could not hash the password with openssl."
+}
+
+# Lists for the pickers, from the live system (all return "value:label")
+list_timezones() {
+  local -n __tz=$1
+  local f re='^[A-Z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$'
+  __tz=()
+  if [[ ! -d /usr/share/zoneinfo ]]; then return 0; fi
+  while IFS= read -r f; do
+    f=${f#/usr/share/zoneinfo/}
+    if [[ $f =~ $re && $f != SECURITY && $f != Factory ]]; then __tz+=("$f:$f"); fi
+  done < <(find /usr/share/zoneinfo -type f ! -path '*/posix/*' ! -path '*/right/*' 2>/dev/null | sort)
+}
+
+list_keymaps() {
+  local -n __km=$1
+  local dir f name
+  local -A seen=()
+  __km=()
+  for dir in /usr/share/keymaps /usr/share/kbd/keymaps /lib/kbd/keymaps; do
+    if [[ ! -d $dir ]]; then continue; fi
+    while IFS= read -r f; do
+      name=${f##*/}
+      name=${name%.gz}
+      name=${name%.map}
+      if [[ $name =~ $RE_KEYMAP && -z ${seen[$name]:-} ]]; then
+        seen[$name]=1
+        __km+=("$name:$name")
+      fi
+    done < <(find "$dir" -type f -name '*.map*' ! -path '*/include/*' 2>/dev/null | sort)
+  done
+}
+
+list_locales() {
+  local -n __loc=$1
+  local name charset
+  __loc=()
+  if [[ ! -r /usr/share/i18n/SUPPORTED ]]; then return 0; fi
+  while read -r name charset; do
+    if [[ $charset == UTF-8 && $name == *UTF-8* ]]; then __loc+=("$name:$name"); fi
+  done </usr/share/i18n/SUPPORTED
+}
+
+help_text() {
+  case $1 in
+    DISK) echo "The disk Gentoo is installed on. Everything on it is erased: it gets a new partition table with an EFI partition (UEFI), swap if you want it, and the root partition on the rest." ;;
+    BOOT_MODE) echo "How the computer starts the installed system. Keep the detected mode unless the disk will go into another computer." ;;
+    FILESYSTEM) echo "ext4 is simple and proven. Btrfs adds zstd compression and subvolumes (@, @home, @var, @tmp, @snapshots) for snapshots." ;;
+    SWAP_GB) echo "Size of the swap partition in GiB, 0 for none. The root partition gets the rest of the disk." ;;
+    DESKTOP) echo "KDE Plasma, GNOME and XFCE come with a small set of applications to build on. Console only is a server with SSH enabled." ;;
+    INIT) echo "OpenRC is Gentoo's traditional init system. systemd is what most other distributions use." ;;
+    GPU) echo "Which graphics drivers to set up. The default is what was detected in this computer." ;;
+    BINPKG) echo "Gentoo's signed, precompiled packages make the installation many times faster. Without them everything is compiled from source, which can take many hours." ;;
+    HOSTNAME) echo "The computer's name on the network." ;;
+    USERNAME) echo "Your everyday account. It can use sudo with its own password." ;;
+    ROOT_PASSWORD_HASH) echo "Password of the administrator account, root. Only a SHA-512 hash of it is kept." ;;
+    USER_PASSWORD_HASH) echo "Password of your user account. Only a SHA-512 hash of it is kept." ;;
+    TIMEZONE) echo "Time zone for the clock. Type to search, for example 'berlin' or 'kolkata'." ;;
+    KEYMAP) echo "Keyboard layout on the text console. Desktops have their own keyboard setting." ;;
+    LOCALE) echo "Language and formats for dates, numbers and money, for example en_US.UTF-8." ;;
+    EXTRA_PACKAGES) echo "More packages to install, separated by spaces, for example app-editors/vim. If one cannot be installed, the installation goes on and lists it at the end." ;;
+    SAVE) echo "Save these settings to a file. With the password hashes included, the file repeats this installation without any questions: gentooinstall.sh --config FILE --unattended" ;;
+    INSTALL) echo "Shows the plan, then erases the disk and installs. Every step is logged, and an installation that stops can continue where it stopped with --resume." ;;
+    QUIT) echo "Leave without changing anything." ;;
+  esac
+}
+
+# Value shown on the settings screen
+tui_value() {
+  case $1 in
+    DISK) if [[ -b ${CFG[DISK]} ]]; then echo "${CFG[DISK]} ($(disk_summary "${CFG[DISK]}"))"; else menu_value DISK; fi ;;
+    SWAP_GB) if [[ ${CFG[SWAP_GB]} == 0 ]]; then echo "none"; else echo "${CFG[SWAP_GB]} GiB"; fi ;;
+    BINPKG) if [[ ${CFG[BINPKG]} == yes ]]; then echo "yes, precompiled"; else echo "no, compile everything"; fi ;;
+    *) menu_value "$1" ;;
+  esac
+}
+
+# Whether a setting needs attention before installing
+tui_needs_attention() {
+  case $1 in
+    DISK)
+      if [[ -z ${CFG[DISK]} || ! -b ${CFG[DISK]} ]] || disk_in_use "${CFG[DISK]}" || [[ $2 == *"too small"* ]]; then
+        return 0
+      fi
+      ;;
+    ROOT_PASSWORD_HASH | USER_PASSWORD_HASH)
+      if ! valid_hash "${CFG[$1]}"; then return 0; fi
+      ;;
+    SWAP_GB | HOSTNAME | USERNAME | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
+      if [[ -n $(field_problem "$1" "${CFG[$1]}") ]]; then return 0; fi
+      ;;
+  esac
+  return 1
+}
+
+tui_draw_main() {
+  local lw=46 rw body inner first i idx item label value line row color problems notes count
+  local -a items=("${MENU_ITEMS[@]}" SAVE INSTALL QUIT) help=() todo=() bottom=()
+  tui_size
+  if ((TUI_COLS >= 110)); then lw=54; fi
+  rw=$((TUI_COLS - lw))
+  body=$((TUI_ROWS - 3)) inner=$((TUI_ROWS - 5))
+  problems=$(config_problems)
+  notes=$(config_notes)
+  count=0
+  if [[ -n $problems ]]; then count=$(wc -l <<<"$problems"); fi
+
+  tb_bar 1 "$T_BAR" " Gentoo installer $VERSION" "Gentoo Linux, amd64 "
+
+  # Settings on the left
+  tb_box 2 1 "$body" "$lw" "Settings" "$T_ACCENT"
+  first=0
+  if ((TUI_POS >= inner)); then first=$((TUI_POS - inner + 1)); fi
+  for ((i = 0; i < inner; i++)); do
+    idx=$((first + i))
+    if ((idx >= ${#items[@]})); then break; fi
+    item=${items[idx]} color=""
+    case $item in
+      SAVE) label="Save settings" value="" ;;
+      INSTALL)
+        label="Install"
+        if ((count)); then
+          value="$count to do first" color=$T_YELLOW
+        else
+          value="ready" color=$T_GREEN$T_BOLD
+        fi
+        ;;
+      QUIT) label="Quit" value="" ;;
+      *)
+        label=$(menu_label "$item")
+        value=$(tui_value "$item")
+        if tui_needs_attention "$item" "$problems"; then color=$T_YELLOW; fi
+        ;;
+    esac
+    fit label "$label" 15
+    fit value "$value" $((lw - 22))
+    if ((idx == TUI_POS)); then
+      tb_at $((3 + i)) 2 "$T_REV $G_SEL $label $value $T_RESET"
+    else
+      tb_at $((3 + i)) 2 "   $label $color$value$T_RESET "
+    fi
+  done
+
+  # Help and problems on the right
+  item=${items[TUI_POS]}
+  case $item in
+    SAVE) label="Save settings" ;;
+    INSTALL) label="Install" ;;
+    QUIT) label="Quit" ;;
+    *) label=$(menu_label "$item") ;;
+  esac
+  tb_box 2 $((lw + 1)) "$body" "$rw" "$label" "$T_ACCENT"
+  wrap help "$(help_text "$item")" $((rw - 4))
+  if [[ $item != SAVE && $item != INSTALL && $item != QUIT ]]; then
+    help+=("")
+    wrap bottom "Now: $(tui_value "$item")" $((rw - 4))
+    help+=("${bottom[@]}")
+  fi
+  bottom=()
+  if [[ -n $problems ]]; then
+    bottom+=("${T_YELLOW}To do before installing:$T_RESET")
+    while IFS= read -r line; do
+      wrap todo "$G_DOT $line" $((rw - 6))
+      for line in "${todo[@]}"; do bottom+=("$T_YELLOW  $line$T_RESET"); done
+    done <<<"$problems"
+  else
+    bottom+=("${T_GREEN}${T_BOLD}Ready to install.$T_RESET")
+  fi
+  if [[ -n $notes ]]; then
+    while IFS= read -r line; do
+      wrap todo "$G_DOT $line" $((rw - 6))
+      for line in "${todo[@]}"; do bottom+=("$T_DIM  $line$T_RESET"); done
+    done <<<"$notes"
+  fi
+  if ((${#bottom[@]} > inner - 2)); then bottom=("${bottom[@]:0:inner-2}"); fi
+  row=3
+  for line in "${help[@]}"; do
+    if ((row >= 3 + inner - ${#bottom[@]} - 1)); then break; fi
+    tb_at "$row" $((lw + 3)) "$line"
+    row=$((row + 1))
+  done
+  row=$((3 + inner - ${#bottom[@]}))
+  for line in "${bottom[@]}"; do
+    tb_at "$row" $((lw + 3)) "$line"
+    row=$((row + 1))
+  done
+
+  # Status and keys
+  if ((count)); then
+    tb_at $((TUI_ROWS - 1)) 2 "$T_YELLOW$count thing(s) to do before installing (listed on the right)$T_RESET"
+  else
+    tb_at $((TUI_ROWS - 1)) 2 "${T_GREEN}Ready to install: choose Install or press i$T_RESET"
+  fi
+  tb_at "$TUI_ROWS" 2 "$T_DIM$G_UPDOWN move   Enter change   i install   s save   q quit$T_RESET"
+}
+
+tui_pick_disk() {
+  local v=${CFG[DISK]} i
+  local -a opts=()
+  list_disks
+  if ((${#DISK_VALUES[@]} == 0)); then
+    tui_message "No disks" "No disks were found to install to." "$T_YELLOW"
+    return 1
+  fi
+  for i in "${!DISK_VALUES[@]}"; do opts+=("${DISK_VALUES[i]}:${DISK_LABELS[i]}"); done
+  tui_select v "Disk" "$(help_text DISK)" "${opts[@]}" || return 1
+  CFG[DISK]=$v
+}
+
+# Change one setting with the matching editor
+tui_edit() {
+  local key=$1 v=${CFG[$1]-}
+  local -a opts=()
+  case $key in
+    DISK)
+      tui_pick_disk || true
+      return 0
+      ;;
+    BOOT_MODE)
+      tui_select v "Boot mode" "This computer started in $(detect_boot_mode | tr '[:lower:]' '[:upper:]') mode. $(help_text BOOT_MODE)" \
+        "uefi:UEFI" "bios:BIOS / legacy" || return 0
+      ;;
+    FILESYSTEM)
+      tui_select v "File system" "$(help_text FILESYSTEM)" "ext4:ext4" \
+        "btrfs:Btrfs with subvolumes and zstd compression" || return 0
+      ;;
+    SWAP_GB) tui_input v "Swap" "$(help_text SWAP_GB)" 0 SWAP_GB || return 0 ;;
+    DESKTOP)
+      tui_select v "Desktop" "$(help_text DESKTOP)" "kde:KDE Plasma (SDDM)" "gnome:GNOME (GDM)" \
+        "xfce:XFCE (LightDM)" "console:Console only (server, SSH enabled)" || return 0
+      ;;
+    INIT) tui_select v "Init system" "$(help_text INIT)" "openrc:OpenRC" "systemd:systemd" || return 0 ;;
+    GPU)
+      tui_select v "Graphics" "Detected: $(detect_gpu). $(help_text GPU)" "amd:AMD" "intel:Intel" \
+        "nvidia:NVIDIA (proprietary driver, untested)" "other:Other or virtual machine (generic drivers)" || return 0
+      ;;
+    BINPKG)
+      tui_select v "Binary packages" "$(help_text BINPKG)" \
+        "yes:Yes, use precompiled packages (recommended)" "no:No, compile everything from source" || return 0
+      ;;
+    HOSTNAME) tui_input v "Host name" "$(help_text HOSTNAME)" 0 HOSTNAME || return 0 ;;
+    USERNAME) tui_input v "User name" "$(help_text USERNAME) Lowercase letters, digits, '_' and '-'." 0 USERNAME || return 0 ;;
+    ROOT_PASSWORD_HASH) tui_password v root || return 0 ;;
+    USER_PASSWORD_HASH) tui_password v "${CFG[USERNAME]:-the user}" || return 0 ;;
+    TIMEZONE)
+      list_timezones opts
+      if ((${#opts[@]})); then
+        tui_select v "Time zone" "$(help_text TIMEZONE)" "${opts[@]}" || return 0
+      else
+        tui_input v "Time zone" "For example Europe/Berlin, America/New_York or UTC." 0 TIMEZONE || return 0
+      fi
+      ;;
+    KEYMAP)
+      list_keymaps opts
+      if ((${#opts[@]})); then
+        tui_select v "Keyboard" "$(help_text KEYMAP) Type to search, for example 'de' or 'uk'." "${opts[@]}" || return 0
+      else
+        tui_input v "Keyboard" "$(help_text KEYMAP) For example us, de, fr or uk." 0 KEYMAP || return 0
+      fi
+      ;;
+    LOCALE)
+      list_locales opts
+      if ((${#opts[@]})); then
+        tui_select v "Locale" "$(help_text LOCALE) Type to search." "${opts[@]}" || return 0
+      else
+        tui_input v "Locale" "$(help_text LOCALE)" 0 LOCALE || return 0
+      fi
+      ;;
+    EXTRA_PACKAGES) tui_input v "Extra packages" "$(help_text EXTRA_PACKAGES)" 0 EXTRA_PACKAGES || return 0 ;;
+  esac
+  CFG[$key]=$v
+  normalize_config
+}
+
+tui_save() {
+  local path with=0
+  path=$(default_config_path)
+  tui_input path "Save settings" "File to save the settings to. Use it later with: gentooinstall.sh --config FILE" || return 0
+  if [[ -n ${CFG[ROOT_PASSWORD_HASH]}${CFG[USER_PASSWORD_HASH]} ]] &&
+    tui_confirm "Save settings" "Include the password hashes? They are needed to install with --unattended. Keep the file private." \
+      "Include them" "Leave them out" no; then
+    with=1
+  fi
+  if save_config "$path" "$with" 2>/dev/null; then
+    tui_message "Saved" "The settings were saved to $path."
+  else
+    tui_message "Not saved" "Could not write $path." "$T_RED"
+  fi
+}
+
+# The plan, and for a real installation the disk name typed to confirm it.
+# Returns 0 to go ahead, 1 to go back to the settings.
+tui_plan_screen() {
+  local plan key typed="" error="" top=0 inner i line disk=${CFG[DISK]}
+  local -a lines=()
+  plan=$(C_BOLD="" C_RED="" C_GREEN="" C_YELLOW="" C_CYAN="" C_RESET="" show_plan)
+  while IFS= read -r line; do
+    if [[ -n $line && $line != "==> "* ]]; then lines+=("${line:2}"); fi
+  done <<<"$plan"
+  while true; do
+    tui_size
+    inner=$((TUI_ROWS - 7))
+    if ((top > ${#lines[@]} - inner)); then top=$((${#lines[@]} - inner)); fi
+    if ((top < 0)); then top=0; fi
+    tb_reset
+    tb_bar 1 "$T_BAR" " Installation plan" "Esc back "
+    tb_box 2 1 $((inner + 2)) "$TUI_COLS" "" "$T_ACCENT"
+    for ((i = 0; i < inner && top + i < ${#lines[@]}; i++)); do
+      fit line "${lines[top + i]}" $((TUI_COLS - 4))
+      if [[ $line == *"WILL BE ERASED"* ]]; then line=$T_RED$T_BOLD$line$T_RESET; fi
+      tb_at $((3 + i)) 3 "$line"
+    done
+    if ((OPT_DRY_RUN)); then
+      tb_at $((TUI_ROWS - 3)) 2 "${T_BOLD}Dry run:$T_RESET nothing is changed."
+      fit line "Enter saves the settings to $(default_config_path)." $((TUI_COLS - 2))
+      tb_at $((TUI_ROWS - 2)) 2 "$line"
+    else
+      tb_at $((TUI_ROWS - 3)) 2 "$T_RED${T_BOLD}Everything on $disk will be erased.$T_RESET"
+      fit line "${typed}_" 20
+      tb_at $((TUI_ROWS - 2)) 2 "Type $T_BOLD$disk$T_RESET and press Enter to start: $T_REV$line$T_RESET"
+      tb_at $((TUI_ROWS - 1)) 2 "$T_RED$error$T_RESET"
+    fi
+    tb_at "$TUI_ROWS" 2 "$T_DIM$G_UPDOWN scroll   Enter start   Esc back to the settings$T_RESET"
+    tb_flush
+    tui_key key
+    case $key in
+      ESC) return 1 ;;
+      UP) top=$((top - 1)) ;;
+      DOWN) top=$((top + 1)) ;;
+      PGUP) top=$((top - inner)) ;;
+      PGDN) top=$((top + inner)) ;;
+      ENTER)
+        if ((OPT_DRY_RUN)); then return 0; fi
+        if [[ $typed == "$disk" ]]; then return 0; fi
+        error="That is not $disk."
+        ;;
+      BACKSPACE) typed=${typed%?} error="" ;;
+      CTRL_U) typed="" error="" ;;
+      HOME | END | LEFT | RIGHT | TAB | DELETE | RESIZE | UNKNOWN) ;;
+      *)
+        if ((${#key} == 1)) && [[ $key == [[:print:]] ]] && ((OPT_DRY_RUN == 0)); then
+          typed+=$key
+          error=""
+        fi
+        ;;
+    esac
+  done
+}
+
+# The settings screen. Returns when the plan was confirmed.
+tui_menu() {
+  local key n problems
+  local -a items=("${MENU_ITEMS[@]}" SAVE INSTALL QUIT)
+  n=${#items[@]}
+  TUI_BG=tui_draw_main
+  while true; do
+    tb_reset
+    tui_draw_main
+    tb_flush
+    TUI_BG_FRAME=""
+    tui_key key
+    case $key in
+      UP | k) TUI_POS=$(((TUI_POS - 1 + n) % n)) ;;
+      DOWN | j | TAB) TUI_POS=$(((TUI_POS + 1) % n)) ;;
+      HOME | PGUP) TUI_POS=0 ;;
+      END | PGDN) TUI_POS=$((n - 1)) ;;
+      s | S) tui_save ;;
+      q | Q | ESC) key=QUIT ;;
+      i | I) key=INSTALL ;;
+      ENTER | RIGHT | l | ' ') key=${items[TUI_POS]} ;;
+    esac
+    case $key in
+      SAVE) tui_save ;;
+      QUIT)
+        if tui_confirm "Quit" "Leave the installer? Nothing has been changed." "Quit" "Stay" no; then
+          tui_stop
+          echo "Nothing was changed."
+          exit 0
+        fi
+        ;;
+      INSTALL)
+        problems=$(config_problems)
+        if [[ -n $problems ]]; then
+          tui_message "Not ready yet" "Finish these first:"$'\n'"$(sed "s/^/$G_DOT /" <<<"$problems")" "$T_YELLOW"
+        elif tui_plan_screen; then
+          TUI_BG=""
+          return 0
+        fi
+        ;;
+      DISK | BOOT_MODE | FILESYSTEM | SWAP_GB | DESKTOP | INIT | GPU | BINPKG | HOSTNAME | USERNAME | \
+        ROOT_PASSWORD_HASH | USER_PASSWORD_HASH | TIMEZONE | KEYMAP | LOCALE | EXTRA_PACKAGES)
+        tui_edit "$key"
+        ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Progress screen. A background process follows the log: the "==> " headings
+# tell which step runs (see step_title), emerge's "(N of M)" lines how far a
+# step that installs packages has got.
+# ---------------------------------------------------------------------------
+
+elapsed_text() { # elapsed_text SECONDS
+  local s=$1
+  if ((s >= 3600)); then
+    printf '%dh %02dm' $((s / 3600)) $((s % 3600 / 60))
+  else
+    printf '%dm %02ds' $((s / 60)) $((s % 60))
+  fi
+}
+
+progress_draw() { # progress_draw STEP FINISHED CURRENT TOTAL PACKAGE TICK
+  local cur=$1 finished=$2 current=$3 total=$4 pkg=$5 tick=$6 lw=30 rw first i idx mark line row nh lh title pct bar fill
+  local spin=('-' '\' '|' '/')
+  local -a log=()
+  tui_size
+  rw=$((TUI_COLS - lw))
+  title="Installing $DE_NAME ($(menu_value INIT)) on ${CFG[DISK]}"
+  tb_reset
+  tb_bar 1 "$T_BAR" " $title" "step $((cur < 0 ? 1 : cur + 1)) of ${#PROG_LABELS[@]}   $(elapsed_text $(($(date +%s) - INSTALL_START))) "
+
+  # Steps
+  tb_box 2 1 $((TUI_ROWS - 3)) "$lw" "Steps" "$T_ACCENT"
+  nh=$((TUI_ROWS - 5)) first=0
+  if ((cur >= nh)); then first=$((cur - nh + 2)); fi
+  for ((i = 0; i < nh; i++)); do
+    idx=$((first + i))
+    if ((idx >= ${#PROG_LABELS[@]})); then break; fi
+    fit line "${PROG_LABELS[idx]}" $((lw - 6))
+    if ((idx < cur)); then
+      mark="$T_GREEN$G_OK$T_RESET $line"
+    elif ((idx == cur)); then
+      mark="$T_ACCENT$T_BOLD$G_NOW $line$T_RESET"
+    else
+      mark="$T_DIM$G_TODO $line$T_RESET"
+    fi
+    tb_at $((3 + i)) 3 "$mark"
+  done
+
+  # What happens now
+  tb_box 2 $((lw + 1)) 7 "$rw" "Now" "$T_ACCENT"
+  if ((cur >= 0)); then line=${PROG_TITLES[cur]}; else line="Starting"; fi
+  fit line "$line" $((rw - 4))
+  tb_at 3 $((lw + 3)) "$T_BOLD$line$T_RESET"
+  if ((total > 0)); then
+    pct=$((finished * 100 / total))
+    fill=$(((rw - 14) * finished / total))
+    printf -v bar '%*s' "$fill" ''
+    printf -v line '%*s' $((rw - 14 - fill)) ''
+    bar=${bar// /$G_FULL}${line// /$G_EMPTY}
+    tb_at 5 $((lw + 3)) "Package $((current > 0 ? current : finished)) of $total"
+    tb_at 6 $((lw + 3)) "$T_ACCENT$bar$T_RESET $pct%"
+    fit line "$pkg" $((rw - 4))
+    tb_at 7 $((lw + 3)) "$T_DIM$line$T_RESET"
+  else
+    tb_at 5 $((lw + 3)) "Working ${spin[tick % 4]}"
+  fi
+
+  # The end of the log
+  lh=$((TUI_ROWS - 12))
+  tb_box 9 $((lw + 1)) $((lh + 2)) "$rw" "Log" "$T_ACCENT"
+  mapfile -t log < <(tail -n 80 "$LOG_FILE" 2>/dev/null | tr -d '\r' | grep -v -e '^>>> Jobs:' -e '^[[:space:]]*$' | tail -n "$lh")
+  row=10
+  for line in "${log[@]}"; do
+    fit line "${line//$'\t'/ }" $((rw - 4))
+    if [[ $line == ERROR* ]]; then line=$T_RED$line$T_RESET; fi
+    tb_at "$row" $((lw + 3)) "$line"
+    row=$((row + 1))
+  done
+
+  fit line "Log: $LOG_FILE   Ctrl-C stops; --resume continues" $((TUI_COLS - 2))
+  tb_at "$TUI_ROWS" 2 "$T_DIM$line$T_RESET"
+  tb_flush
+}
+
+progress_loop() {
+  local offset=$LOG_START size line cur=-1 finished=0 current=0 total=0 pkg="" tick=0 i
+  local re='\(([0-9]+) of ([0-9]+)\) ([^ :]+)'
+  trap - ERR EXIT
+  trap 'exit 0' TERM
+  set +e
+  while true; do
+    size=$(stat -c %s "$LOG_FILE" 2>/dev/null || echo "$offset")
+    if ((size > offset)); then
+      while IFS= read -r line; do
+        case $line in
+          '==> '*)
+            for i in "${!PROG_TITLES[@]}"; do
+              if [[ ${PROG_TITLES[i]} == "${line#'==> '}" ]]; then cur=$i finished=0 current=0 total=0 pkg=""; fi
+            done
+            ;;
+          '>>> Emerging '* | '>>> Installing '*)
+            if [[ $line =~ $re ]]; then
+              current=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]} pkg=${BASH_REMATCH[3]}
+            fi
+            ;;
+          '>>> Completed '*)
+            if [[ $line =~ $re ]]; then finished=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}; fi
+            ;;
+        esac
+      done < <(tail -c +$((offset + 1)) "$LOG_FILE" | head -c $((size - offset)))
+      offset=$size
+    fi
+    progress_draw "$cur" "$finished" "$current" "$total" "$pkg" "$tick"
+    tick=$((tick + 1))
+    sleep 1
+  done
+}
+
+progress_start() {
+  local key
+  PROG_TITLES=() PROG_LABELS=()
+  for key in "${PROGRESS_KEYS[@]}"; do
+    PROG_TITLES+=("$(step_title "$key")")
+    PROG_LABELS+=("$(step_label "$key")")
+  done
+  INSTALL_START=$(date +%s)
+  progress_loop &
+  PROGRESS_PID=$!
+}
+
+progress_stop() {
+  if [[ -z $PROGRESS_PID ]]; then return 0; fi
+  kill "$PROGRESS_PID" 2>/dev/null || true
+  wait "$PROGRESS_PID" 2>/dev/null || true
+  PROGRESS_PID=""
+}
+
+# The reasons an installation stopped: the ERROR lines this run logged
+last_errors() {
+  if [[ -z $LOG_FILE || ! -r $LOG_FILE ]]; then
+    if [[ -n $LAST_ERROR ]]; then printf 'ERROR: %s\n' "$LAST_ERROR"; fi
+    return 0
+  fi
+  tail -c +$((LOG_START + 1)) "$LOG_FILE" 2>/dev/null | grep -E '^ERROR:' | tail -n 4 || true
+}
+
+# Shown when the installation stops; waits for a key.
+tui_error_screen() { # tui_error_screen EXIT_CODE
+  local rc=$1 row line w=$((TUI_COLS - 4)) reason
+  local -a lines=() log=()
+  if ((rc == 130)); then
+    reason="You stopped the installation."
+  else
+    reason=$(last_errors)
+  fi
+  tui_size
+  tb_reset
+  tb_bar 1 "$T_BAR_RED" " The installation stopped" "$(elapsed_text $(($(date +%s) - INSTALL_START))) "
+  wrap lines "${reason:-The reason is in the log.}" $((w - 2))
+  if ((${#lines[@]} > 5)); then lines=("${lines[@]:0:5}"); fi
+  tb_box 2 1 $((${#lines[@]} + 2)) "$TUI_COLS" "What happened" "$T_RED"
+  row=3
+  for line in "${lines[@]}"; do
+    tb_at "$row" 3 "$T_RED$line$T_RESET"
+    row=$((row + 1))
+  done
+  row=$((row + 1))
+  local lh=$((TUI_ROWS - row - 5))
+  tb_box "$row" 1 $((lh + 2)) "$TUI_COLS" "End of the log" "$T_ACCENT"
+  mapfile -t log < <(tail -n 80 "$LOG_FILE" 2>/dev/null | tr -d '\r' | grep -v -e '^>>> Jobs:' -e '^[[:space:]]*$' | tail -n "$lh")
+  for line in "${log[@]}"; do
+    row=$((row + 1))
+    fit line "${line//$'\t'/ }" $((w - 2))
+    tb_at "$row" 3 "$line"
+  done
+  fit line "Fix the problem, then continue where it stopped: $SCRIPT_CMD --resume" $((TUI_COLS - 2))
+  tb_at $((TUI_ROWS - 2)) 2 "$T_BOLD$line$T_RESET"
+  fit line "Full log: $LOG_FILE" $((TUI_COLS - 2))
+  tb_at $((TUI_ROWS - 1)) 2 "$line"
+  tb_at "$TUI_ROWS" 2 "${T_DIM}Press any key to leave$T_RESET"
+  tb_flush
+  tui_drain
+  IFS= read -rsn1 line </dev/tty 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
 # What gets installed
 # ---------------------------------------------------------------------------
 
@@ -789,7 +1906,7 @@ show_plan() {
     n=$((n + 1))
   fi
   if [[ ${CFG[FILESYSTEM]} == btrfs ]]; then
-    printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "rest" "root, Btrfs (@ @home @var @tmp @snapshots)"
+    printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "rest" "root, Btrfs with subvolumes"
   else
     printf '  %-15s %-18s %-9s %s\n' "" "$(part_path "$disk" "$n")" "rest" "root, ext4"
   fi
@@ -862,6 +1979,7 @@ check_network_and_clock() {
 
 notice_unfinished() {
   if [[ -r $TARGET$STATE_DIR/install.conf && ! -e $TARGET$STATE_DIR/done/complete ]]; then
+    UNFINISHED=1
     printf '\n%sAn unfinished installation is mounted on %s.%s\nTo continue it instead of starting over, quit and run: %s --resume\n' \
       "$C_YELLOW" "$TARGET" "$C_RESET" "$SCRIPT_CMD"
   fi
@@ -880,8 +1998,14 @@ confirm_erase() {
 start_logging() {
   LOG_FILE=/var/log/gentooinstall.log
   if ! { mkdir -p /var/log && touch "$LOG_FILE"; } 2>/dev/null; then LOG_FILE=/tmp/gentooinstall.log; fi
-  # Screen keeps the colours, the log file gets plain text
-  exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE")) 2>&1
+  LOG_START=$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)
+  if [[ $UI == tui ]]; then
+    # The progress screen follows the log, so everything goes only there
+    exec > >(sed -u 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE") 2>&1
+  else
+    # Screen keeps the colours, the log file gets plain text
+    exec > >(tee >(sed -u 's/\x1b\[[0-9;]*m//g' >>"$LOG_FILE")) 2>&1
+  fi
   printf '\n===== gentooinstall %s, %s =====\n' "$VERSION" "$(date)"
   printf 'Log file: %s\n' "$LOG_FILE"
 }
@@ -1033,11 +2157,64 @@ load_state() { # load_state PREFIX
   read_kv "$1$STATE_DIR/layout.conf" LAYOUT "${LAYOUT_KEYS[@]}"
 }
 
-# step NAME "Description" FUNCTION - runs FUNCTION unless an earlier run finished it
+# Each step's heading in the log, which the progress screen follows, and its
+# short name on that screen.
+readonly -a PROGRESS_KEYS=(partition filesystems mount stage3 chroot settings sync portage
+  fstab bootloader kernel grubcfg world desktop extras services users verify finish)
+
+step_title() {
+  case $1 in
+    partition) echo "Partitioning ${CFG[DISK]}" ;;
+    filesystems) echo "Creating file systems" ;;
+    mount) echo "Mounting the new system on $TARGET" ;;
+    stage3) echo "Downloading and checking the stage3 archive" ;;
+    chroot) echo "Preparing the new system for chroot" ;;
+    settings) echo "Time zone, host name, keyboard and locale" ;;
+    sync) echo "Downloading the Gentoo package repository" ;;
+    portage) echo "Profile and Portage settings" ;;
+    fstab) echo "Writing /etc/fstab" ;;
+    bootloader) echo "Installing the GRUB boot loader" ;;
+    kernel) echo "Installing the kernel, firmware and initramfs" ;;
+    grubcfg) echo "Writing the GRUB menu" ;;
+    world) echo "Updating the base system (@world)" ;;
+    desktop) echo "Installing $DE_NAME" ;;
+    extras) echo "Installing extra packages" ;;
+    services) echo "Enabling services" ;;
+    users) echo "Creating the user and setting passwords" ;;
+    verify) echo "Checking the installed system" ;;
+    finish) echo "Finishing" ;;
+  esac
+}
+
+step_label() {
+  case $1 in
+    partition) echo "Partition the disk" ;;
+    filesystems) echo "Create file systems" ;;
+    mount) echo "Mount" ;;
+    stage3) echo "Stage3 archive" ;;
+    chroot) echo "Prepare the chroot" ;;
+    settings) echo "System settings" ;;
+    sync) echo "Package repository" ;;
+    portage) echo "Portage profile" ;;
+    fstab) echo "fstab" ;;
+    bootloader) echo "Boot loader" ;;
+    kernel) echo "Kernel" ;;
+    grubcfg) echo "Boot menu" ;;
+    world) echo "Update @world" ;;
+    desktop) echo "$DE_NAME" ;;
+    extras) echo "Extra packages" ;;
+    services) echo "Services" ;;
+    users) echo "User and passwords" ;;
+    verify) echo "Final checks" ;;
+    finish) echo "Finish" ;;
+  esac
+}
+
+# step NAME FUNCTION - runs FUNCTION unless an earlier run finished it
 step() {
-  local name=$1 desc=$2 fn=$3
+  local name=$1 fn=$2
   local marker=$ROOT_PREFIX$STATE_DIR/done/$name
-  section "$desc"
+  section "$(step_title "$name")"
   if [[ -e $marker ]]; then
     info "Already done in an earlier run, skipping."
     return 0
@@ -1098,7 +2275,7 @@ install_stage3() {
   rm -f -- "$tarball" "$tarball.DIGESTS" "$tarball.asc"
   # A progress bar on a terminal; in unattended logs it would be one huge line
   local -a progress=(--progress-bar)
-  if [[ $GI_COLOR != 1 ]]; then progress=(--silent --show-error); fi
+  if [[ $GI_COLOR != 1 || $UI == tui ]]; then progress=(--silent --show-error); fi
   retry 3 curl -fL "${progress[@]}" -o "$tarball" "$dir/$name" || die "Could not download $name"
   retry 3 curl -fsSL -o "$tarball.DIGESTS" "$dir/$name.DIGESTS" || die "Could not download $name.DIGESTS"
 
@@ -1117,7 +2294,7 @@ install_stage3() {
 }
 
 prepare_chroot() {
-  section "Preparing the new system for chroot"
+  section "$(step_title chroot)"
   [[ -e /etc/resolv.conf ]] || die "The live environment has no /etc/resolv.conf, so the new system would have no DNS."
   cp --dereference --remove-destination /etc/resolv.conf "$TARGET/etc/resolv.conf"
   if ! mountpoint -q "$TARGET/proc"; then mount --types proc /proc "$TARGET/proc"; fi
@@ -1161,7 +2338,7 @@ unmount_target() {
 
 finish_install() {
   local state=$TARGET$STATE_DIR
-  section "Finishing"
+  section "$(step_title finish)"
   save_config "$state/install.conf" 0 # drops the password hashes
   rm -f -- "$state/gentooinstall.sh"
   touch "$state/done/complete"
@@ -1169,37 +2346,70 @@ finish_install() {
   if [[ -n $LOG_FILE && -f $LOG_FILE ]]; then
     cp -- "$LOG_FILE" "$TARGET/var/log/gentooinstall.log" || warn "Could not copy the log into the new system."
   fi
+  if [[ $UI == tui ]]; then
+    progress_stop
+    tui_drain
+    if ((OPT_UNATTENDED == 0)); then
+      local text
+      text="$(finish_summary)"
+      if [[ -s $state/warnings ]]; then
+        text+=$'\n\nWorth a look:\n'"$(sed "s/^/$G_DOT /" "$state/warnings")"
+      fi
+      tui_dialog "Gentoo is installed" "$text" "$T_GREEN" 0 "Unmount and finish" "Keep it mounted"
+      if ((TUI_CHOICE == 0)); then unmount_target; fi
+    fi
+    tui_stop
+    finish_report | tee /dev/tty
+    return 0
+  fi
+  finish_report
+  if ((OPT_UNATTENDED == 0)) && confirm "Unmount $TARGET now?" y; then
+    unmount_target
+    echo "Done. Remove the installation medium and reboot."
+  fi
+}
+
+finish_summary() {
+  local elapsed=""
+  if ((INSTALL_START)); then elapsed=" in $(elapsed_text $(($(date +%s) - INSTALL_START)))"; fi
+  printf 'Gentoo is installed%s: %s on %s, on %s.\n' "$elapsed" "$DE_NAME" "$(menu_value INIT)" "${CFG[DISK]}"
+  printf 'Log in as %s. The log of this installation is in /var/log/gentooinstall.log.\n' "${CFG[USERNAME]}"
+}
+
+# Warnings, the summary and what to do next; also left on the terminal after
+# the full-screen interface closes.
+finish_report() {
+  local state=$TARGET$STATE_DIR
   if [[ -s $state/warnings ]]; then
     printf '\n%sWorth a look:%s\n' "$C_YELLOW" "$C_RESET"
     sed 's/^/  - /' "$state/warnings"
   fi
-  printf '\n%sGentoo is installed:%s %s on %s, %s.\n' "$C_GREEN" "$C_RESET" \
-    "$DE_NAME" "$(menu_value INIT)" "${CFG[DISK]}"
-  printf 'Log in as %s. The log of this installation is in /var/log/gentooinstall.log.\n' "${CFG[USERNAME]}"
-  if ((OPT_UNATTENDED == 0)) && confirm "Unmount $TARGET now?" y; then
-    unmount_target
-    echo "Done. Remove the installation medium and reboot."
+  printf '\n%s' "$C_GREEN"
+  finish_summary
+  printf '%s' "$C_RESET"
+  if mountpoint -q "$TARGET"; then
+    printf 'The new system is still mounted on %s. When you are ready:\n  umount -R %s\n  reboot\n' "$TARGET" "$TARGET"
   else
-    printf 'When you are ready:\n  umount -R %s\n  reboot\n' "$TARGET"
+    echo "Remove the installation medium and reboot."
   fi
 }
 
 continue_install() {
   WARN_FILE=$TARGET$STATE_DIR/warnings
   load_desktop_spec
-  step stage3 "Downloading and checking the stage3 archive" install_stage3
+  step stage3 install_stage3
   prepare_chroot
   run_chroot
   finish_install
 }
 
 fresh_install() {
-  section "Partitioning ${CFG[DISK]}"
+  section "$(step_title partition)"
   release_disk
   partition_disk
-  section "Creating file systems"
+  section "$(step_title filesystems)"
   format_partitions
-  section "Mounting the new system on $TARGET"
+  section "$(step_title mount)"
   mount_root
   mount_rest
   record_layout
@@ -1213,7 +2423,12 @@ mount_for_resume() {
   local disk=${CFG[DISK]} root="" part fstype
   if [[ -z $disk ]]; then
     if ((OPT_UNATTENDED)); then die "--resume needs --config FILE (or the installation still mounted on $TARGET)."; fi
-    select_disk
+    if [[ $UI == tui ]]; then
+      tui_start
+      tui_pick_disk || die "No disk chosen."
+    else
+      select_disk
+    fi
     disk=${CFG[DISK]}
     [[ -n $disk ]] || die "No disk chosen."
   fi
@@ -1238,25 +2453,31 @@ mount_for_resume() {
 
 resume_install() {
   local key
-  section "Resuming an unfinished installation"
   if [[ ! -r $TARGET$STATE_DIR/install.conf ]]; then mount_for_resume; fi
   [[ -r $TARGET$STATE_DIR/install.conf ]] || die "No unfinished installation found."
   load_state "$TARGET"
   normalize_config
   mount_rest
   if [[ -e $TARGET$STATE_DIR/done/complete ]]; then
+    tui_stop
     info "This installation already finished. Nothing to do."
     return 0
   fi
   for key in "${SECRET_KEYS[@]}"; do
     [[ -n ${CFG[$key]} ]] || die "The saved settings have no $key; this installation cannot be resumed."
   done
-  info "Installing $(desktop_label "${CFG[DESKTOP]}") on ${CFG[DISK]}"
   check_install_tools
   start_logging
+  section "Resuming an unfinished installation"
+  info "Installing $(desktop_label "${CFG[DESKTOP]}") on ${CFG[DISK]}"
   check_network_and_clock
   ROOT_PREFIX=$TARGET
   RESUMABLE=1
+  if [[ $UI == tui ]]; then
+    tui_start
+    load_desktop_spec
+    progress_start
+  fi
   continue_install
 }
 
@@ -1780,7 +3001,7 @@ service_enabled() {
 chroot_verify() {
   local uuid=${LAYOUT[ROOT_UUID]} svc
   local -a services=()
-  section "Checking the installed system"
+  section "$(step_title verify)"
   VERIFY_FAILED=()
   verify "Kernel in /boot" kernel_image
   verify "Initramfs in /boot" have_glob '/boot/initramfs-*'
@@ -1816,18 +3037,18 @@ chroot_main() {
   WARN_FILE=$STATE_DIR/warnings
   load_desktop_spec
   reload_env
-  step settings "Time zone, host name, keyboard and locale" chroot_settings
-  step sync "Downloading the Gentoo package repository" chroot_sync
-  step portage "Profile and Portage settings" chroot_portage
-  step fstab "Writing /etc/fstab" chroot_fstab
-  step bootloader "Installing the GRUB boot loader" chroot_bootloader
-  step kernel "Installing the kernel, firmware and initramfs" chroot_kernel
-  step grubcfg "Writing the GRUB menu" chroot_grub_config
-  step world "Updating the base system (@world)" chroot_world
-  step desktop "Installing $DE_NAME" chroot_desktop
-  step extras "Installing extra packages" chroot_extras
-  step services "Enabling services" chroot_services
-  step users "Creating the user and setting passwords" chroot_users
+  step settings chroot_settings
+  step sync chroot_sync
+  step portage chroot_portage
+  step fstab chroot_fstab
+  step bootloader chroot_bootloader
+  step kernel chroot_kernel
+  step grubcfg chroot_grub_config
+  step world chroot_world
+  step desktop chroot_desktop
+  step extras chroot_extras
+  step services chroot_services
+  step users chroot_users
   chroot_finalize
   chroot_verify
 }
@@ -1842,7 +3063,8 @@ Usage: ${0##*/} [options]
 
 Installs Gentoo Linux (amd64) with KDE Plasma, GNOME, XFCE or console only,
 on OpenRC or systemd. Run it as root from a Linux live environment. Every
-setting is shown in a menu before anything is written to disk.
+setting is shown in a full-screen menu (arrow keys, Enter) before anything is
+written to disk.
 
 Options:
   -c, --config FILE   Start from settings saved earlier (menu option "s" or --dry-run)
@@ -1855,6 +3077,9 @@ Options:
                       settings, without changing anything
       --resume        Continue an installation that stopped, after fixing the
                       cause. Finished steps are skipped.
+      --plain         Line-by-line questions instead of the full-screen
+                      interface (also used when there is no terminal, and
+                      better with screen readers)
   -h, --help          Show this help
   -V, --version       Show the version
 
@@ -1883,6 +3108,7 @@ parse_args() {
       --unattended) OPT_UNATTENDED=1 ;;
       --dry-run) OPT_DRY_RUN=1 ;;
       --resume) OPT_RESUME=1 ;;
+      --plain) OPT_PLAIN=1 ;;
       --in-chroot) OPT_IN_CHROOT=1 ;;
       -h | --help)
         usage
@@ -1907,6 +3133,7 @@ main() {
   fi
 
   host_preflight
+  if ((OPT_PLAIN == 0)) && tui_possible; then UI=tui; fi
   set_defaults
   if [[ -n $OPT_CONFIG ]]; then read_kv "$OPT_CONFIG" CFG "${CONFIG_KEYS[@]}" "${SECRET_KEYS[@]}"; fi
   if [[ -n $OPT_DESKTOP ]]; then CFG[DESKTOP]=$OPT_DESKTOP; fi
@@ -1926,23 +3153,39 @@ main() {
       sed 's/^/  - /' <<<"$problems" >&2
       die "The settings are incomplete (see above)."
     fi
+    show_plan
+  elif [[ $UI == tui ]]; then
+    tui_start
+    if ((UNFINISHED)) && tui_confirm "Unfinished installation" \
+      "An installation that did not finish is still mounted on $TARGET. Continue it where it stopped, or set up a new one? A new one erases the disk again." \
+      "Continue it" "New installation"; then
+      resume_install
+      return 0
+    fi
+    tui_menu
   else
     run_menu
+    show_plan
   fi
-  show_plan
 
   if ((OPT_DRY_RUN)); then
     path=$(default_config_path)
     save_config "$path" 1
+    tui_stop
     printf '\nDry run: nothing was changed. Settings (with password hashes) saved to %s\n' "$path"
     printf 'Install with: %s --config %s\n' "$SCRIPT_CMD" "$path"
     return 0
   fi
-  if ((OPT_UNATTENDED == 0)); then confirm_erase; fi
+  if ((OPT_UNATTENDED == 0)) && [[ $UI != tui ]]; then confirm_erase; fi
 
   start_logging
   check_install_tools
   ROOT_PREFIX=$TARGET
+  if [[ $UI == tui ]]; then
+    tui_start
+    load_desktop_spec
+    progress_start
+  fi
   fresh_install
 }
 

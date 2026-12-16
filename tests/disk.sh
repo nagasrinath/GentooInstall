@@ -54,12 +54,12 @@ check "state: layout records the root UUID" \
   grep -q "ROOT_UUID='$(blkid -s UUID -o value "${disk}p3")'" "$TARGET$STATE_DIR/layout.conf"
 
 if [[ -z ${GI_SKIP_STAGE3:-} ]]; then
-  run step stage3 "Downloading and checking the stage3 archive" install_stage3
+  run step stage3 install_stage3
   check "stage3: unpacked" test -f "$TARGET/etc/gentoo-release"
   check "stage3: systemd flavour" test -e "$TARGET/usr/lib/systemd/systemd"
   check "stage3: archive removed" bash -c "! compgen -G '$TARGET/stage3-*'"
   check "stage3: step recorded" test -e "$TARGET$STATE_DIR/done/stage3"
-  check "stage3: skipped on the next run" grep -q 'Already done' <<<"$(run step stage3 x install_stage3)"
+  check "stage3: skipped on the next run" grep -q 'Already done' <<<"$(run step stage3 install_stage3)"
   check "stage3: state survived unpacking" test -r "$TARGET$STATE_DIR/install.conf"
 fi
 

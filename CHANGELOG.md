@@ -3,6 +3,11 @@
 ## Unreleased (0.3.0)
 
 ### Added
+- Full-screen interface in plain bash, with no dependencies: settings and help side by side,
+  arrow keys, searchable time zone, keyboard and locale lists, checks as you type, a plan
+  screen that asks for the disk name, a progress screen (steps, "package N of M", elapsed time,
+  end of the log), and success and error screens. `--plain` keeps line-by-line questions, which
+  are also used on small terminals and without a terminal.
 - One installer, `gentooinstall.sh`, for every desktop (KDE Plasma, GNOME, XFCE, console only).
 - systemd as an alternative to OpenRC, with the matching stage3, profiles and services.
 - A menu that shows every setting before anything is written to disk, with detected defaults
@@ -40,6 +45,8 @@
   being synced up to four times.
 
 ### Fixed
+- On systemd the kernel is installed as `/boot/kernel-<version>`, which the checks did not
+  recognise, so every systemd installation stopped after the kernel step.
 - SDDM moved to `gui-apps/sddm` in the Gentoo repository; the old KDE script's
   `emerge --search` check silently skipped installing it.
 - The console keymap was written as `KEYMAP=` in `/etc/conf.d/keymaps`, which OpenRC ignores.

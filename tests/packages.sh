@@ -26,16 +26,16 @@ cp -a /etc/portage /etc/portage.orig
 # installation, so copy the USE and keyword changes Portage asks for into the
 # configuration and resolve again, as the installer would.
 resolve() { # resolve LOG ARGS...
-  local log=$1 kind lines changed
+  local logfile=$1 kind lines changed
   shift
   for _ in 1 2 3 4 5 6; do
-    if emerge -p "${EMERGE_OPTS[@]}" "$@" >"$log" 2>&1; then return 0; fi
+    if emerge -p "${EMERGE_OPTS[@]}" "$@" >"$logfile" 2>&1; then return 0; fi
     changed=0
     for kind in USE:package.use keyword:package.accept_keywords; do
       lines=$(awk -v h="The following ${kind%%:*} changes are necessary to proceed:" '
         index($0, h) == 1 { f = 1; next }
         f && /^$/ { if (n) f = 0; next }
-        f && /^[>=<~]*[a-z0-9-]+\// { print; n++ }' "$log")
+        f && /^[>=<~]*[a-z0-9-]+\// { print; n++ }' "$logfile")
       if [[ -n $lines ]]; then
         printf '%s\n' "$lines" >>"/etc/portage/${kind#*:}/zz-autounmask"
         printf '%s\n' "$lines" | sed "s/^/    automatic ${kind%%:*} change: /"

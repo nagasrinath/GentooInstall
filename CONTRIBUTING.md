@@ -23,6 +23,14 @@ The installer is one file on purpose, so it can be downloaded and run on its own
 - **Settings** are listed in `CONFIG_KEYS`, validated in `config_problems` and shown in the
   menu by `menu_label`, `menu_value` and `menu_edit`.
 - Settings files are parsed by `read_kv` and must never be sourced.
+- **The full-screen interface** (section "Full-screen interface") draws everything into `$TB` and
+  writes it with `tb_flush`; keys come from `tui_key`. Dialogs are `tui_select`, `tui_input`,
+  `tui_password` and `tui_dialog`; `tui_edit` maps each setting to one. Rules for typed-in
+  settings live in `field_problem`, shared by both interfaces. The progress screen follows the
+  log's `==> ` headings, which come from `step_title`, so a new step needs an entry in
+  `PROGRESS_KEYS`, `step_title` and `step_label`. Everything must fit 80x24.
+- The plain prompts (`run_menu`) stay for `--plain`, small terminals and screen readers; keep
+  both interfaces working.
 
 ### Style
 
@@ -37,7 +45,7 @@ The installer is one file on purpose, so it can be downloaded and run on its own
 See [tests/README.md](tests/README.md). Before opening a pull request, run at least:
 
 ```bash
-tests/docker.sh all        # or, on Linux as root: tests/cli.sh && tests/disk.sh
+tests/docker.sh all        # or, on Linux as root: tests/cli.sh && tests/disk.sh && tests/tui.sh
 ```
 
 and, if you changed package lists, profiles or USE flags:
